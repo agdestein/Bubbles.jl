@@ -1,4 +1,5 @@
 using Makie, CairoMakie
+# using ForwardDiff
 # using Makie, GLMakie
 include("../src/SH.jl")    # import source code
 
@@ -7,8 +8,8 @@ Verify accuracy of 1st and 2nd order partial derivatives of spherical harmonics 
 We compare the results against finite differences.
 """
 
-N = 50
-ℓₘ = 3
+N = 8066
+ℓₘ = 22
 
 _, ϕ, θ = get_points_spc(N)
 
@@ -20,6 +21,8 @@ err_p = similar(err_t)
 err_tt = similar(err_t)
 err_pp = similar(err_t)
 err_pt = similar(err_t)
+
+T = eltype(Y)
 
 let i = 1;
     for h = hs
@@ -38,20 +41,40 @@ let i = 1;
         Y_θθ = (Y_θ_right - 2. * Y[2:end-1, :] + Y_θ_left) / (h ^ 2)
         Y_ϕθ = (Y_rr - Y_rl - Y_lr + Y_ll) / (4. * h ^ 2)
 
-        err_t[i] = sum(abs.((dY_dθ[2:end-1, :] - Y_θ)))
-        err_p[i] = sum(abs.((dY_dϕ[2:end-1, :] - Y_ϕ)))
-        err_tt[i] = sum(abs.((d²Y_dθ²[2:end-1, :] - Y_θθ)))
-        err_pp[i] = sum(abs.((d²Y_dϕ²[2:end-1, :] - Y_ϕϕ)))
-        err_pt[i] = sum(abs.((d²Y_dθdϕ[2:end-1, :] - Y_ϕθ)))
+        # MARE_t = abs.((dY_dθ[2:end-1, :] - Y_θ) ./ (dY_dθ[2:end-1, :] .+ eps(T)))
+        # MARE_p = abs.((dY_dϕ[2:end-1, :] - Y_ϕ) ./ (dY_dϕ[2:end-1, :] .+ eps(T)))
+        # MARE_tt = abs.((d²Y_dθ²[2:end-1, :] - Y_θθ) ./ (d²Y_dθ²[2:end-1, :] .+ eps(T)))
+        # MARE_pp = abs.((d²Y_dϕ²[2:end-1, :] - Y_ϕϕ) ./ (d²Y_dϕ²[2:end-1, :] .+ eps(T)))
+        # MARE_pt = abs.((d²Y_dθdϕ[2:end-1, :] - Y_ϕθ) ./ (d²Y_dθdϕ[2:end-1, :] .+ eps(T)))
+        MAE_t = abs.((dY_dθ[2:end-1, :] - Y_θ))
+        MAE_p = abs.((dY_dϕ[2:end-1, :] - Y_ϕ))
+        MAE_tt = abs.((d²Y_dθ²[2:end-1, :] - Y_θθ))
+        MAE_pp = abs.((d²Y_dϕ²[2:end-1, :] - Y_ϕϕ))
+        MAE_pt = abs.((d²Y_dθdϕ[2:end-1, :] - Y_ϕθ))
 
-        println(Y_ϕϕ[2, 1:10])
+        # print indices of largest error:
+        println("θ: ", argmax(MAE_t))
+        println("ϕ: ", argmax(MAE_p))
+        println("θθ: ", argmax(MAE_tt))
+        println("ϕϕ: ", argmax(MAE_pp))
+        println("ϕθ: ", argmax(MAE_pt))
+
+        err_t[i] = sum(MAE_t) / N
+        err_p[i] = sum(MAE_p) / N
+        err_tt[i] = sum(MAE_tt) / N
+        err_pp[i] = sum(MAE_pp) / N
+        err_pt[i] = sum(MAE_pt) / N
+
+        # println(Y_ϕϕ[2, 1:10])
 
         i = i + 1
         println(i)
     end
 end
 
-println(d²Y_dϕ²[3, 1:10])
+
+
+# println(d²Y_dϕ²[3, 1:10])
 
 # println(err_p)
 # println(err_t)
@@ -62,11 +85,14 @@ println(d²Y_dϕ²[3, 1:10])
 set_theme!(Theme(fontsize = 20))
 
 fig = Figure()
-ax = Axis(fig[1,1], xlabel = "h", ylabel = "Error", xscale=log10, yscale=log10)
-scatterlines!(ax, hs, err_p, marker = :circle, linestyle = :dash, label = "ϕ")
-scatterlines!(ax, hs, err_t, marker = :circle, linestyle = :dash, label = "θ")
-scatterlines!(ax, hs, err_pp, marker = :circle, linestyle = :dash, label = "ϕϕ")
-scatterlines!(ax, hs, err_tt, marker = :circle, linestyle = :dash, label = "θθ")
-scatterlines!(ax, hs, err_pt, marker = :circle, linestyle = :dash, label = "ϕθ")
-axislegend(ax, position = :rt)
-display(fig)
+ax = Axis(fig[1,1], xlabel = L"Finite difference spacing $h$", ylabel = L"\text{Mean absolute error}", xscale=log10, yscale=log10, 
+        xticks = LogTicks(-6:-1), yticks = LogTicks(-14:4), backgroundcolor = :transparent)
+scatterlines!(ax, hs, err_p, marker = :circle, linestyle = :dash, label = "ϕ", markersize=15, linewidth = 3)
+scatterlines!(ax, hs, err_t, marker = :circle, linestyle = :dash, label = "θ", markersize=15, linewidth = 3)
+scatterlines!(ax, hs, err_pp, marker = :circle, linestyle = :dash, label = "ϕϕ", markersize=15, linewidth = 3)
+scatterlines!(ax, hs, err_tt, marker = :circle, linestyle = :dash, label = "θθ", markersize=15, linewidth = 3)
+scatterlines!(ax, hs, err_pt, marker = :circle, linestyle = :dash, label = "ϕθ", markersize=15, linewidth = 3)
+axislegend(ax, position = :rb, backgroundcolor = :transparent)
+# display(fig)
+save("Partials_check.eps", fig)
+save("Partials_check.png", fig)
