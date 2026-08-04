@@ -4,7 +4,7 @@ This code provides tools for simulating flows with immersed bubbles (or droplets
 - Classical front tracking (2D only)
 - Reduced order, using spherical harmonics basis functions (3D only)
 
-Incompressible Navier-Stokes equations are solved by a staggered-grid finite volume method, using a one-fluid formulation for the two phases (background fluid and bubble), and a Ghost Fluid Method-like treatment of surface tension. The flow solver is adapted from [IncompressibleNavierStokes.jl.](https://github.com/agdestein/IncompressibleNavierStokes.jl).
+Incompressible Navier-Stokes equations are solved by a staggered-grid finite volume method, using a one-fluid formulation for the two phases (background fluid and bubble), and a Ghost Fluid Method-like treatment of surface tension. The flow solver is adapted from [IncompressibleNavierStokes.jl](https://github.com/agdestein/IncompressibleNavierStokes.jl).
 
 <img width="3000" height="2236" alt="2mm_free_mid_res_crop" src="https://github.com/user-attachments/assets/d358b2f6-6ffe-4419-bb15-67929ebd9232" />
 
