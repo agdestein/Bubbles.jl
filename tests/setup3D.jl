@@ -72,7 +72,7 @@ function toto(dim, xquad)
     return i
 end
 
-map(toto, 1:3)
+# map(toto, 1:3)
 
 # Check that bounding box is correct
 bounds = map(1:3) do dim
