@@ -1,8 +1,6 @@
 # Bubbles
 
-This code provides tools for simulating flows with immersed bubbles (or droplets) using two different interface tracking methods:
-- Classical front tracking (2D only)
-- Reduced order, using spherical harmonics basis functions (3D only)
+This code provides tools for simulating flows with immersed bubbles (or droplets) using reduced order interface tracking, using spherical harmonics basis functions (3D only).
 
 Incompressible Navier-Stokes equations are solved by a staggered-grid finite volume method, using a one-fluid formulation for the two phases (background fluid and bubble), and a Ghost Fluid Method-like treatment of surface tension. The flow solver is adapted from the single-phase [IncompressibleNavierStokes.jl](https://github.com/agdestein/IncompressibleNavierStokes.jl) solver.
 
@@ -19,3 +17,4 @@ To be implemented:
 - Sharp viscosity field à la Ghost Fluid Method (density field is already sharp)
 - Implicit time-stepping
 - Solenoidal interpolation of grid velocity to bubble surface
+- Examples
