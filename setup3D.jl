@@ -1,10 +1,13 @@
 import IncompressibleNavierStokes as N
+
 include("src/SH.jl")    # import source code
 
 n = 16
-ax = N.tanh_grid(0.0, 1.0, n)
+# ax = N.tanh_grid(0.0, 1.0, n)
+x = LinRange(0.0, 1.0, n+1), LinRange(0.0, 1.0, n+1), LinRange(0.0, 1.0, n+1)
 setup = N.Setup(;
-    x = (ax, ax, ax),
+    # x = (ax, ax, ax),
+    x = x,
     boundary_conditions = (;
         u = (
             (N.DirichletBC(), N.DirichletBC()),

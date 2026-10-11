@@ -127,15 +127,15 @@ function poisson_var_ρ_mat!(p, jumps, ρ_eff, setup, u, a, dt, stage, scr)
     (; Ip) = setup
     (; Left, Bu) = scr
 
-    Rinv = Diagonal(vec(adapt(Array, 1 ./ ρ_eff)))
-    jump_vec = vec(adapt(Array, jumps))
+    Rinv = Diagonal(vec(1 ./ ρ_eff))
+    jump_vec = vec(jumps)
 
     # P = NS.pad_scalarfield_mat(setup); Bp = NS.bc_p_mat(setup)
     # Bu = NS.bc_u_mat(setup); G = NS.pressuregradient_mat(setup)
     # M = NS.divergence_mat(setup); Ω = NS.volume_mat(setup)
 
     # RHS:
-    u_vec = vec(adapt(Array, u))
+    u_vec = vec(u)
     div_jump = Left * Rinv * jump_vec
     rhs = (Left * Bu * u_vec) ./ (a[stage] * dt) .+ div_jump
 
@@ -183,7 +183,7 @@ Wray's low-storage RK3 method is used, which only relies on two
 temporary registers `F` and `U0` (same size as `U`).
 In addition, we need a pressure register `p` and a surface tension register `tension`.
 """
-function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
+function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, rebuild, last_rebuild)
     # RK coefficients
     a = 8 / 15, 5 / 12, 3 / 4
     b = 1 / 4, 0.0
@@ -196,14 +196,13 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
     # Update current solution
     t0 = t
     foreach(copyto!, U0, U)
-    divbuf = similar(p)
 
     # @info "#Julia threads:" Threads.nthreads()
 
     # RK3 substeps
     for i in 1:nstage
         Dynamic_SH = Y2r(Bub, Precomp_SH)
-        println("coefs: $(Bub.c)")
+        # println("coefs: $(Bub.c)")
         vol = volume(Dynamic_SH)
         println("volume: $(vol)")
         # Apply right-hand side function to current state U, put in F
@@ -220,8 +219,8 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
 
         # jumps, ρ_eff = p_jump_mat(F.u, sdf, Bub, Precomp_SH, setup)
         # map_surface_tension!(F.u, setup, tension, Dynamic_SH.r, Precomp_SH.ϕ, Precomp_SH.θ, Bub, fractions)
-        # applygravity!(F.u)
-        # apply_effective_gravity!(F.u, fractions, setup)
+        applygravity!(F.u)
+        # apply_effective_gravity!(F.u, ρ_eff, setup)
         xcub, ycub, zcub = spc2cart(Dynamic_SH.r, Precomp_SH.ϕ, Precomp_SH.θ)
         xcub .= xcub .+ Bub.centr[1]
         ycub .= ycub .+ Bub.centr[2]
@@ -234,24 +233,32 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         t = t0 + rk_c[i] * dt
         @. U.u = U0.u + a[i] * dt * F.u
         NS.apply_bc_u!(U.u, t, setup)
-        div_pre_l2, div_pre_linf = divergence_stats!(divbuf, U.u, setup)
+        div_pre_l2, div_pre_linf = divergence_stats!(scr.divbuf, U.u, setup)
 
 
         # BLAS.set_num_threads(6)
         ################## pressure solve:
         Rinv, jump_vec, hist = poisson_var_ρ_mat!(p, jumps, ρ_eff, setup, U.u, a, dt, i, scr)
-        println("Finished Poisson pressure solve")
+        # println("Finished Poisson pressure solve")
 
         # velocity projection to ensure divergence free-ness:
         project_var_ρ_mat!(U.u, p, ρ_eff, jumps, setup, a, dt, i, scr)
-        println("Finished velocity projection")
+        # println("Finished velocity projection")
         NS.apply_bc_u!(U.u, t, setup)
-        println("Setting up divergence stats")
-        div_post_l2, div_post_linf = divergence_stats!(divbuf, U.u, setup)
+        # println("Setting up divergence stats")
+        div_post_l2, div_post_linf = divergence_stats!(scr.divbuf, U.u, setup)
         cg_res = isempty(hist[:resnorm]) ? eltype(U.u)(NaN) : last(hist[:resnorm])
         @info "projection (matrix)" stage = i cg_iters = hist.iters cg_converged = hist.isconverged cg_resnorm = cg_res div_pre_l2 = div_pre_l2 div_post_l2 = div_post_l2 div_pre_linf = div_pre_linf div_post_linf = div_post_linf
         ##################################################################################
         # BLAS.set_num_threads(1)     # avoid oversubscription of threads, competing with julia Threads
+        if hist.iters > 140 && last_rebuild > 100
+            @info "Rebuilding Poisson matrix due to slow convergence" cg_iters = hist.iters last_rebuild = last_rebuild
+            rebuild = true
+            last_rebuild = 0
+        else
+            rebuild = false
+            last_rebuild += 1
+        end
 
         # div_pre_l2, div_pre_linf = divergence_stats!(divbuf, U.u, setup)
         # u_before_proj = copy(U.u)
@@ -279,6 +286,15 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         NS.apply_bc_u!(U.u, t, setup)
     end
 
+    # Window shifting: check whether bubble centroid has moved up a cell
+    if U.centr[3] > scr.centroid0[3] + setup.Δ[3][1]  # assuming uniform grid
+        @info "Bubble centroid moved up a cell, shifting window" old_centr = scr.centroid0 new_centr = U.centr
+        U.centr[3] -= setup.Δ[3][1]  # shift bubble centroid down by one cell
+        # Add scratch temporary u if ever on GPU!
+        @views U.u[:, :, 2:end-2, :] .= U.u[:, :, 3:end-1, :]   # shift velocity field down by one cell, don't touch ghost cells
+        @views U.u[:, :, end-1, :] .= 2*U.u[:, :, end-2, :] .- U.u[:, :, end-3, :]  # linear extrapolation for top interior cell
+        NS.apply_bc_u!(U.u, t, setup) 
+    end
     # Full time step
     t = t0 + dt
 

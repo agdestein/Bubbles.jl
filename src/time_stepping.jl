@@ -19,8 +19,8 @@ using AlgebraicMultigrid
 using Interpolations
 
 getparams() = (;
-    # gravity = (0.0, 0.0, -9.81),
-    gravity = (0.0, 0.0, 0.0),
+    gravity = (0.0, 0.0, -9.81),
+    # gravity = (0.0, 0.0, 0.0),
     # densities = (; liquid = 1.0e3, gas = 1.25),
     # densities = (; liquid = 1.0, gas = 1e-3),
     # viscosities = (; liquid = 1.0e-3, gas = 1.8e-5),
@@ -38,14 +38,18 @@ getparams() = (;
     # viscosities = (; liquid = 1e-1, gas = 1e-1),  # kinematic!
 
     # Lamb:
-    densities = (; liquid = 0.1, gas = 100),
-    viscosities = (; liquid = 1e-5, gas = 0.35e-2),  # kinematic!
+    # densities = (; liquid = 0.1, gas = 100),
+    # viscosities = (; liquid = 1e-5, gas = 0.35e-2),  # kinematic!
+
+    # Rising bubble:
+    densities = (; liquid = 1e3, gas = 1.25),
+    viscosities = (; liquid = 1e-6, gas = 1.44e-5),  # kinematic!
 
     # Time integration
     # dt = 0.5e-3,
-    dt = 1e-3,
+    dt = 3e-6,
     nsubstep = 1, # Steps between plot updates
-    nstep = 10000,
+    nstep = 100000,
 )
 
 "Left index `n` times away in direction `i`."
@@ -762,7 +766,7 @@ function rk3step_SH!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH;
     # RK3 substeps:
     for i in 1:nstage
         Dynamic_SH = Y2r(Bub, Precomp_SH)
-        println("coefs: $(Bub.c)")
+        # println("coefs: $(Bub.c)")
         vol = volume(Dynamic_SH)
         println("volume: $(vol)")
 
@@ -1135,9 +1139,9 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
 
     params = getparams()
     (; dt, nsubstep, nstep) = params
-    vtk_every = 5
-    vtk_dir = joinpath("output", "vtk_L_0_1")
-    bubble_log_path = joinpath("output", "bubble_L_0_1", "bubble_history.txt")
+    vtk_every = 10
+    vtk_dir = joinpath("output", "vtk_rise_ws3")
+    bubble_log_path = joinpath("output", "bubble_rise_ws3", "bubble_history.txt")
     flow_centered_series = Vector{Tuple{Float64,String}}()
     staggered_x_series = Vector{Tuple{Float64,String}}()
     staggered_y_series = Vector{Tuple{Float64,String}}()
@@ -1192,13 +1196,17 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
 
     println("Factorization factored symbolically")
 
+    rebuild = false
+    last_rebuild = 0
+
     scr = (;
         Left, 
         Right,
         Bu,
         cache,
         gp = similar(u),
-        flux = similar(u)
+        flux = similar(u),
+        centroid0 = [L/2, L/2, 5*L/4],
         # rhs = similar(p),
         # div_jump = similar(p),
         # jump_flux = similar(u),
@@ -1207,7 +1215,7 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
         # Lq = similar(p),
         # xv = vec(similar(p)),
         # bv = vec(similar(p)),
-        # divbuf = similar(p)
+        divbuf = similar(p)
     )
 
     xbub, ybub, zbub = get_bubble(Bub, Precomp_SH)
@@ -1229,10 +1237,11 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     end
 
     # Makie.record(fig, "test_bubble.mp4", 1:nstep) do itime
+
     for itime in (itime0 + 1):nstep
         for isub in 1:nsubstep
             # Perform one RK3 step of step size `dt`
-            rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
+            rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, rebuild, last_rebuild)
             # rk3step_SH!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             # rk4_sh!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             t += dt
@@ -1293,7 +1302,20 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
         prev_t = t
         prev_centr .= Bub.centr
 
-        @info "itime = $itime / $nstep, t = $(round(t, digits = 4))" # maximum(abs, U.u)
+        @info "itime = $itime / $nstep, t = $(round(t, digits = 6))" # maximum(abs, U.u)
+
+        if rebuild
+            @info "Rebuilding AMG preconditioner at t = $(round(t, digits = 6))"
+            potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
+            Lp = src.Left * Diagonal(vec(1 ./ ρ_eff)) * src.Right
+            Lp = @. (Lp + Lp')
+            src.cache = init_AMGCache(Symmetric(-Lp))
+        end
+
+        if prev_centr[3] > 1.5 * L
+            @info "Bubble has risen above 1.5*L, stopping simulation."
+            break
+        end
     end
 
     write_pvd(joinpath(vtk_dir, "flow_centered.pvd"), flow_centered_series)
