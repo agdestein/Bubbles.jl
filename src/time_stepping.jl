@@ -49,7 +49,7 @@ getparams() = (;
     # dt = 0.5e-3,
     dt = 3e-6,
     nsubstep = 1, # Steps between plot updates
-    nstep = 100000,
+    nstep = 300000,
 )
 
 "Left index `n` times away in direction `i`."
@@ -109,6 +109,60 @@ getparams() = (;
 
 #     return nothing
 # end
+
+"""
+Interpolate staggered face velocities with a cellwise RT0 reconstruction.
+Its divergence in each pressure cell equals the discrete grid divergence.
+Points on a cell face use the cell on its positive side, except at the upper domain boundary.
+"""
+function map_velocity_rt0(u, setup, xcub, ycub, zcub)
+    length(xcub) == length(ycub) == length(zcub) ||
+        throw(DimensionMismatch("surface coordinate arrays must have equal lengths"))
+
+    u_h = Array(u)
+    xc, yc, zc = Array(xcub), Array(ycub), Array(zcub)
+    x = setup.x
+    first_cell = Tuple(first(setup.Ip))
+    last_cell = Tuple(last(setup.Ip))
+    ucub = zeros(eltype(u_h), length(xc), 3)
+
+    for i in eachindex(xc, yc, zc)
+        point = (xc[i], yc[i], zc[i])
+        for d in 1:3
+            x[d][first_cell[d]] <= point[d] <= x[d][last_cell[d] + 1] ||
+                throw(DomainError(point, "surface point lies outside the pressure-cell domain"))
+        end
+        I = CartesianIndex(ntuple(d -> min(searchsortedlast(x[d], point[d]), last_cell[d]), 3))
+        for d in 1:3
+            weight = (point[d] - x[d][I[d]]) / (x[d][I[d] + 1] - x[d][I[d]])
+            ucub[i, d] = (1 - weight) * u_h[left(I, d), d] + weight * u_h[I, d]
+        end
+    end
+    return ucub
+end
+
+"""
+Measure surface flux at several cubature resolutions without changing the velocity or bubble.
+The harmonic degree and coefficients stay fixed; only the surface sampling changes.
+"""
+function check_surface_flux_quadrature(u, Bub, setup;
+    ncubs = (201, 513, 1059, 2049, 4051, 8066, 16382),
+    velocity_map = map_velocity_rt0,
+)
+    ℓmax = isqrt(length(Bub.c)) - 1
+    return map(ncubs) do ncub
+        _, ϕ, θ = get_points_spc(ncub)
+        precomp = (; ϕ, θ, get_SH_der2(ℓmax, ϕ, θ)...)
+        dynamic = Y2r(Bub, precomp)
+        x, y, z = spc2cart(dynamic.r, ϕ, θ)
+        velocity = velocity_map(u, setup, x .+ Bub.centr[1], y .+ Bub.centr[2], z .+ Bub.centr[3])
+        vol = volume(dynamic)
+        flux = surface_flux(precomp, dynamic, velocity)
+        result = (; ncub, volume = vol, outward_flux = flux, relative_volume_rate = flux / vol)
+        @info "frozen bubble surface flux" result...
+        result
+    end
+end
 
 function map_velocity_cubic(u, setup, xcub, ycub, zcub)
     (; xp) = setup 
@@ -325,18 +379,69 @@ function check_if_inside_SH(point, Bub, Precomp_SH)
     dz_safe = dz + (rp<eps(T)) * eps(T) 
     _, ϕp, θp = cart2spc(dx, dy, dz_safe)
     # dist_point_centr = sqrt((point[1] - Bub.centr[1])^2 + (point[2] - Bub.centr[2])^2 + (point[3] - Bub.centr[3])^2)
-    dist_bub_centr = dot(Bub.c, get_SH(maximum(Precomp_SH.ℓs), ϕp, θp))
+    # ℓₘ = sqrt(length(c)) - 1 (cheaper than maximum(Precomp_SH.ℓs), which scans 256 entries per call)
+    ℓₘ = isqrt(length(Bub.c)) - 1
+    dist_bub_centr = SH_radius(Bub.c, ℓₘ, ϕp, θp)  # allocation-free, see SH_radius
     signed_dist = rp - dist_bub_centr
 
     return signed_dist < 0, signed_dist # signed distance is negative inside gas bubble
 end
 
+"""
+Rigorous bounds `r_lo ≤ r(ϕ,θ) ≤ r_hi` on the bubble radius over the whole sphere (not just at
+cubature points), from the SH coefficients. For orthonormal real SH the addition theorem gives
+Σₘ Yℓₘ² = (2ℓ+1)/4π, so by Cauchy–Schwarz |Σₘ cℓₘ Yℓₘ| ≤ ‖cℓ‖ √((2ℓ+1)/4π).
+Assumes ℓ-major coefficient ordering, as given by `Precomp_SH.ℓs`.
+"""
+function radius_bounds_SH(Bub, Precomp_SH)
+    (; c) = Bub
+    (; ℓs) = Precomp_SH
+    @assert length(c) == length(ℓs)
+    r0 = c[1] / sqrt(4π)  # ℓ = 0 mode: mean radius
+    dev = zero(r0)
+    for ℓ in 1:maximum(ℓs)
+        idx = ℓ^2+1:(ℓ+1)^2  # the 2ℓ+1 coefficients of degree ℓ
+        @assert all(==(ℓ), view(ℓs, idx))
+        dev += norm(view(c, idx)) * sqrt((2ℓ + 1) / 4π)
+    end
+    return r0 - dev, r0 + dev
+end
+
 function compute_fractions_SH!(fractions, sdf, Bub, Precomp_SH, setup)
     (; xp) = setup
     xu = setup.x # Includes leftmost point
+
+    # Shortcut for cells far from the interface (avoids ~9 SH evaluations per cell).
+    # `band` is a safety margin around the bubble shell [r_lo, r_hi]: outside it the cell is entirely
+    # liquid (or entirely gas), and storing a bound on sdf instead of its exact value changes nothing:
+    #  - all 8 corners lie within (√3/2)Δ < band of the center, so fractions = 0 (or 1) exactly;
+    #  - the bound has the correct sign (sign-only uses: ρ_eff, μ, interface detection);
+    #  - `corner_θ_surf` averages sdf over cells within √2Δ of each other and clamps once
+    #    |avg| ≥ Δ/2. With band ≥ √2Δ + Δ/2, every average involving a shortcut cell is already
+    #    beyond ±Δ/2 (for exact and bounded values alike), so the clamped result is identical.
+    r_lo, r_hi = radius_bounds_SH(Bub, Precomp_SH)
+    Δmax = maximum(d -> maximum(diff(d)), xu)
+    band = 2 * Δmax  # ≥ (√2 + 1/2) Δmax
+    out_r = r_hi + band  # rp > out_r ⇒ certainly liquid
+    in_r = r_lo - band   # rp < in_r ⇒ certainly gas (only if in_r > 0)
+    cx, cy, cz = Bub.centr
+
     AK.foreachindex(fractions) do index
         I = CartesianIndices(fractions)[index]
         i, j, k = I.I
+
+        rp = sqrt((xp[1][i] - cx)^2 + (xp[2][j] - cy)^2 + (xp[3][k] - cz)^2)
+        if rp > out_r
+            sdf[I] = rp - r_hi  # ≤ exact sdf, still > band
+            fractions[I] = 0.0
+            return nothing
+        elseif rp < in_r
+            sdf[I] = rp - r_lo  # ≥ exact sdf, still < -band
+            fractions[I] = 1.0
+            return nothing
+        end
+
+        # Near the interface: exact evaluation.
         ninside = 0
         for dk in (0, 1), dj in (0, 1), di in (0, 1)
             # point = (xu[1][i + di], xu[2][j + dj], xu[3][k + dk])
@@ -529,13 +634,13 @@ function poisson_and_project_var_ρ!(u, jumps, ρ_eff, adt, setup; p, scr, stage
     (; Ip) = setup 
     (; rhs, div_jump, jump_flux, flux, q, Lq, xv, bv, divbuf) = scr 
 
-    div_pre_l2, div_pre_linf = divergence_stats!(divbuf, u, setup)
+    # div_pre_l2, div_pre_linf = divergence_stats!(divbuf, u, setup)
 
     poisson_rhs_var_ρ!(rhs, div_jump, jump_flux, u, ρ_eff, jumps, adt, setup)
     zero_mean_Ip!(rhs, Ip)
 
-    @show sum(view(rhs, Ip)) / length(view(rhs, Ip))  # should be ~0 (zero-mean)
-    @show abs(sum(view(div_jump, Ip)))                # should be ~0
+    # @show sum(view(rhs, Ip)) / length(view(rhs, Ip))  # should be ~0 (zero-mean)
+    # @show abs(sum(view(div_jump, Ip)))                # should be ~0
 
     # Only copy interior entries to bv: ghost entries of rhs are nonzero (set by
     # NS.apply_bc_p! reflection) but the operator zeroes ghost DOFs, making
@@ -554,8 +659,8 @@ function poisson_and_project_var_ρ!(u, jumps, ρ_eff, adt, setup; p, scr, stage
     y = adapt(typeof(vec(op.q)), y)
     mul!(Ly, op, y)
     mul!(Lx, op, x)
-    left_check = dot(x, Ly); right_check = dot(Lx, y)
-    @info "symmetry check (adjoint):" abs(left_check-right_check) / max(abs(left_check), abs(right_check))
+    # left_check = dot(x, Ly); right_check = dot(Lx, y)
+    # @info "symmetry check (adjoint):" abs(left_check-right_check) / max(abs(left_check), abs(right_check))
 
     # ######## Jacobi preconditioner:
     # diag_d = poisson_diagonal_var_ρ(ρ_eff, setup)
@@ -579,12 +684,12 @@ function poisson_and_project_var_ρ!(u, jumps, ρ_eff, adt, setup; p, scr, stage
     project_var_ρ!(u, p, ρ_eff, jumps, adt, flux, setup)
     NS.apply_bc_u!(u, zero(T), setup)
 
-    div_post_l2, div_post_linf = divergence_stats!(divbuf, u, setup)
+    # div_post_l2, div_post_linf = divergence_stats!(divbuf, u, setup)
 
     # report convergence of conjugate gradient:
     cg_res = isempty(hist[:resnorm]) ? T(NaN) : last(hist[:resnorm])
     cg_iters = hist.iters
-    @info "projection" stage=stage cg_iters = cg_iters cg_converged = hist.isconverged cg_resnorm = cg_res div_pre_l2 = div_pre_l2 div_post_l2 = div_post_l2 div_pre_linf = div_pre_linf div_post_linf = div_post_linf
+    # @info "projection" stage=stage cg_iters = cg_iters cg_converged = hist.isconverged cg_resnorm = cg_res div_pre_l2 = div_pre_l2 div_post_l2 = div_post_l2 div_pre_linf = div_pre_linf div_post_linf = div_post_linf
     return nothing
 end
 
@@ -616,6 +721,12 @@ function potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
     #     return nothing
     # end
 
+    # Domain upper bounds per dimension, hoisted out of the kernel (was a ~n-element scan per face).
+    xmax = ntuple(d -> maximum(setup.x[d]), length(setup.x))
+    # ℓₘ-only SH data for get_SH_der2, built once per call instead of once per interface face.
+    ℓmax = maximum(Precomp_SH.ℓs)
+    SHC = SH_der2_coeffs(ℓmax)
+
     AK.foreachindex(ρ_eff) do ilin
         II = CartesianIndices(ρ_eff)[ilin]
         i, j, k, dim = II.I
@@ -628,7 +739,7 @@ function potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
         # ρ_eff[II] = ρ_left * frac_left + ρ_right * (1 - frac_left)
 
         u_point = setup.xu[dim][dim][II.I[dim]]
-        if u_point > 0 && u_point < maximum(setup.x[dim]) && sdf[i,j,k] * sdf[right(I,dim,1)] < 0
+        if u_point > 0 && u_point < xmax[dim] && (sdf[i,j,k] < 0) != (sdf[right(I,dim,1)] < 0)
             # x_surf = [setup.xu[dim][1][i], setup.xu[dim][2][j], setup.xu[dim][3][k]]
             # frac_left = abs(sdf[I]) / (abs(sdf[I]) + abs(sdf[right(I,dim,1)]))
             # x_surf[dim] = setup.xp[dim][II.I[dim]] + frac_left * (setup.xp[dim][II.I[dim]+1] - setup.xp[dim][II.I[dim]]) 
@@ -662,7 +773,7 @@ function potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
             # @show x_surf, x_surf .- Bub.centr
             _, ϕ_surf, θ_surf = cart2spc(x_surf[1] - Bub.centr[1], x_surf[2] - Bub.centr[2], x_surf[3] - Bub.centr[3])
             # @show ϕ_surf, θ_surf            # NaN here ⇒ degenerate point (r≈0)
-            (; Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo) = get_SH_der2(maximum(Precomp_SH.ℓs), ϕ_surf, θ_surf)
+            (; Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo) = get_SH_der2(ℓmax, ϕ_surf, θ_surf, SHC)
             Precomp_SH_temp = (; ϕ = [ϕ_surf], θ = [θ_surf], Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo)
             Dynamic_SH_temp = Y2r(Bub, Precomp_SH_temp)
 
@@ -768,7 +879,7 @@ function rk3step_SH!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH;
         Dynamic_SH = Y2r(Bub, Precomp_SH)
         # println("coefs: $(Bub.c)")
         vol = volume(Dynamic_SH)
-        println("volume: $(vol)")
+        # println("volume: $(vol)")
 
         # Apply right-hand side function to current state U, put in F
         compute_fractions_SH!(fractions, sdf, Bub, Precomp_SH, setup) # Current phase fractions
@@ -1003,9 +1114,9 @@ function solveandplot(u, Bub, setup, Precomp_SH, L, visualize=false)
 
     t = 0.0
 
-    println("min x: $(minimum(xbub)), max x: $(maximum(xbub))")
-    println("min y: $(minimum(ybub)), max y: $(maximum(ybub))")
-    println("min z: $(minimum(zbub)), max z: $(maximum(zbub))")
+    # println("min x: $(minimum(xbub)), max x: $(maximum(xbub))")
+    # println("min y: $(minimum(ybub)), max y: $(maximum(ybub))")
+    # println("min z: $(minimum(zbub)), max z: $(maximum(zbub))")
     # println("coefs: $(Bub.c)")
     # error()
 
@@ -1025,12 +1136,12 @@ function solveandplot(u, Bub, setup, Precomp_SH, L, visualize=false)
             rk3step_SH!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             # rk3_true_SH!(F, U0, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             t += dt
-            @info "bubble centroid = $(Bub.centr), mean z-velocity = $(sum(U.u[:, :, :, 3])/(3*size(U.u)[1]))"
+            # @info "bubble centroid = $(Bub.centr), mean z-velocity = $(sum(U.u[:, :, :, 3])/(3*size(U.u)[1]))"
 
             xbub, ybub, zbub = get_bubble(Bub, Precomp_SH)
-            println("min x: $(minimum(xbub)), max x: $(maximum(xbub))")
-            println("min y: $(minimum(ybub)), max y: $(maximum(ybub))")
-            println("min z: $(minimum(zbub)), max z: $(maximum(zbub))")
+            # println("min x: $(minimum(xbub)), max x: $(maximum(xbub))")
+            # println("min y: $(minimum(ybub)), max y: $(maximum(ybub))")
+            # println("min z: $(minimum(zbub)), max z: $(maximum(zbub))")
             # println("coefs: $(Bub.c)")
 
             # @info "itime = $itime / $nstep, isub = $isub / $nsubstep, t = $(round(t, digits = 4))" # maximum(abs, U.u)
@@ -1098,15 +1209,34 @@ mutable struct AMGCache{TM,TP}
     ml::TM
     Pl::TP
     n_calls::Int
+    last_rebuild_call::Int
+    pin::Union{Nothing,Int}
+    keep::Vector{Int}
+    needs_rebuild::Bool  # force a preconditioner rebuild before the next CG solve (e.g. after a window shift)
 end
 
-function init_AMGCache(A)
-    ml = ruge_stuben(A)
+function init_AMGCache(A; pin = nothing)
+    n = size(A, 1)
+    pin === nothing || 1 <= pin <= n || throw(ArgumentError("pressure pin index is outside the matrix"))
+    keep = pin === nothing ? collect(1:n) : filter(!=(pin), 1:n)
+    Asp = sparse(A)  # slice the sparse matrix, not the Symmetric wrapper (generic getindex is O(n²))
+    Apre = pin === nothing ? Asp : Asp[keep, keep]
+    ml = ruge_stuben(Symmetric(Apre))
+    # ml = smoothed_aggregation(A)  # fails to make CG converge
     Pl = aspreconditioner(ml)
-    return AMGCache(ml, Pl, 0)
+    return AMGCache(ml, Pl, 0, -100, pin, keep, false)
 end
 
-function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart=false, t0=0.0, itime0=0)
+function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart=false, t0=0.0, itime0=0, velocity_interpolation=:cubic)
+    velocity_map = if velocity_interpolation === :cubic
+        map_velocity_cubic
+    elseif velocity_interpolation === :rt0
+        map_velocity_rt0
+    else
+        throw(ArgumentError("unknown velocity interpolation: $velocity_interpolation; choose :cubic or :rt0"))
+    end
+    @info "bubble velocity interpolation" velocity_interpolation
+
     function load_existing_pvd_entries(path)
         isfile(path) || return Tuple{Float64,String}[]
         entries = Tuple{Float64,String}[]
@@ -1139,9 +1269,9 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
 
     params = getparams()
     (; dt, nsubstep, nstep) = params
-    vtk_every = 10
-    vtk_dir = joinpath("output", "vtk_rise_ws3")
-    bubble_log_path = joinpath("output", "bubble_rise_ws3", "bubble_history.txt")
+    vtk_every = 500
+    vtk_dir = joinpath("output", "vtk_rise_75_14")
+    bubble_log_path = joinpath("output", "bubble_rise_75_14", "bubble_history.txt")
     flow_centered_series = Vector{Tuple{Float64,String}}()
     staggered_x_series = Vector{Tuple{Float64,String}}()
     staggered_y_series = Vector{Tuple{Float64,String}}()
@@ -1153,6 +1283,12 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
         append!(staggered_y_series, load_existing_pvd_entries(joinpath(vtk_dir, "staggered_y.pvd")))
         append!(staggered_z_series, load_existing_pvd_entries(joinpath(vtk_dir, "staggered_z.pvd")))
         append!(surf_series, load_existing_pvd_entries(joinpath(vtk_dir, "bubble_surface.pvd")))
+        # Restarting from an earlier snapshot: drop entries past t0 (their files get overwritten).
+        tkeep = t0 + 1e-12
+        foreach(
+            s -> filter!(e -> e[1] <= tkeep, s),
+            (flow_centered_series, staggered_x_series, staggered_y_series, staggered_z_series, surf_series),
+        )
     end
     if !restart
         init_bubble_history_log(bubble_log_path, length(Bub.c))
@@ -1173,6 +1309,9 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     ψ = similar(p)
 
     # Laplacian:
+    # sdf must reflect the current bubble before building ρ_eff; otherwise (sdf ≡ 0) ρ_eff is uniform
+    # liquid and the initial AMG preconditioner misses the density jump, making the first CG solve slow.
+    compute_fractions_SH!(fractions, sdf, Bub, Precomp_SH, setup)
     potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
 
     # BLAS.set_num_threads(6)
@@ -1192,21 +1331,40 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     # Get symbolic sparsity pattern for preconditioner (-Lp is PSD → cholesky):
     # Fac = cholesky(Symmetric(-Lp); shift = sqrt(eps(T)) * maximum(diag(-Lp)))
     # BLAS.set_num_threads
-    cache = init_AMGCache(Symmetric(-Lp))
+
+    # All-Neumann pressure (no PressureBC) => Lp has the constants as nullspace. Fix the gauge by
+    # pinning one pressure DOF: p[pin] = 0. Interior pressure is ordered as vec(p[Ip]) (column-major
+    # over Np), so the linear index of the geometric center cell is LinearIndices(Np)[cld.(Np, 2)...].
+    # (Note: cld(N, 2) would be the middle *linear* index, i.e. a cell on the domain edge.)
+    # Since only ∇p enters the velocity projection, the pin location does not change the flow.
+    # isdefinite = any(bc -> bc[1] isa NS.PressureBC || bc[2] isa NS.PressureBC, setup.boundary_conditions.u)
+    @assert prod(Np) == size(Lp, 1)
+    # pressure_pin = isdefinite ? nothing : LinearIndices(Tuple(Np))[cld.(Tuple(Np), 2)...]
+    pressure_pin = nothing
+    # AMG hierarchy for the reduced SPD matrix -Lp[keep, keep] (keep = all DOFs except the pin).
+    cache = init_AMGCache(Symmetric(sparse(-Lp)); pin = pressure_pin)
+    # Precomputed row/column slices so the solver can assemble the reduced matrix
+    # LeftReduced * Rinv * RightReduced == Lp[keep, keep] directly at each solve (ρ_eff changes),
+    # plus the pinned row/column, used only for the pinned-equation residual check.
+    LeftReduced = pressure_pin === nothing ? nothing : Left[cache.keep, :]
+    RightReduced = pressure_pin === nothing ? nothing : Right[:, cache.keep]
+    LeftPin = pressure_pin === nothing ? nothing : Left[pressure_pin:pressure_pin, :]
+    RightPin = pressure_pin === nothing ? nothing : Right[:, pressure_pin:pressure_pin]
 
     println("Factorization factored symbolically")
-
-    rebuild = false
-    last_rebuild = 0
 
     scr = (;
         Left, 
         Right,
+        LeftReduced,
+        RightReduced,
+        LeftPin,
+        RightPin,
         Bu,
         cache,
         gp = similar(u),
         flux = similar(u),
-        centroid0 = [L/2, L/2, 5*L/4],
+        centroid0 = [L/2, L/2, 2*L/3],
         # rhs = similar(p),
         # div_jump = similar(p),
         # jump_flux = similar(u),
@@ -1241,16 +1399,16 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     for itime in (itime0 + 1):nstep
         for isub in 1:nsubstep
             # Perform one RK3 step of step size `dt`
-            rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, rebuild, last_rebuild)
+            rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, velocity_map)
             # rk3step_SH!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             # rk4_sh!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             t += dt
-            @info "bubble centroid = $(Bub.centr), mean z-velocity = $(sum(U.u[:, :, :, 3])/(3*size(U.u)[1]))"
+            # @info "bubble centroid = $(Bub.centr), mean z-velocity = $(sum(U.u[:, :, :, 3])/(3*size(U.u)[1]))"
 
-            xbub, ybub, zbub = get_bubble(Bub, Precomp_SH)
-            println("min x: $(minimum(xbub)), max x: $(maximum(xbub))")
-            println("min y: $(minimum(ybub)), max y: $(maximum(ybub))")
-            println("min z: $(minimum(zbub)), max z: $(maximum(zbub))")
+            # xbub, ybub, zbub = get_bubble(Bub, Precomp_SH)
+            # println("min x: $(minimum(xbub)), max x: $(maximum(xbub))")
+            # println("min y: $(minimum(ybub)), max y: $(maximum(ybub))")
+            # println("min z: $(minimum(zbub)), max z: $(maximum(zbub))")
             # println("coefs: $(Bub.c)")
 
             # @info "itime = $itime / $nstep, isub = $isub / $nsubstep, t = $(round(t, digits = 4))" # maximum(abs, U.u)
@@ -1303,14 +1461,6 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
         prev_centr .= Bub.centr
 
         @info "itime = $itime / $nstep, t = $(round(t, digits = 6))" # maximum(abs, U.u)
-
-        if rebuild
-            @info "Rebuilding AMG preconditioner at t = $(round(t, digits = 6))"
-            potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
-            Lp = src.Left * Diagonal(vec(1 ./ ρ_eff)) * src.Right
-            Lp = @. (Lp + Lp')
-            src.cache = init_AMGCache(Symmetric(-Lp))
-        end
 
         if prev_centr[3] > 1.5 * L
             @info "Bubble has risen above 1.5*L, stopping simulation."

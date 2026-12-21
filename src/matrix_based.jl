@@ -75,38 +75,83 @@ end
 
 function psolver_direct_matrix_variable_ρ(setup, Rinv, scr) # ; kwargs...
     (; x, Np, Ip, boundary_conditions, backend) = setup 
-    (; Left, Right, cache) = scr
+    (; Left, Right, LeftReduced, RightReduced, LeftPin, RightPin, cache) = scr
     T = eltype(x[1])
-    Lp = Left * Rinv * Right
-
     # asymm = norm(Lp - Lp', 1)/norm(Lp, 1)  # relative asymmetry, check before using conjugate gradient
     # @info "Laplacian relative asymmetry" asymm
     # L0 = NS.laplacian_mat(setup) # original, non-variable ρ, for comparison
     # @assert sign(sum(diag(Lp))) == sign(sum(diag(L0))) "Laplacian has flipped definiteness"
 
+    # Without a PressureBC on any side the pressure is only defined up to a constant (all-Neumann),
+    # so the full Poisson matrix is singular. We then "pin" one pressure DOF (p[pin] = 0) and drop
+    # its row AND column, leaving an SPD reduced system of size N-1 for CG/AMG.
     isdefinite = any(bc -> bc[1] isa NS.PressureBC || bc[2] isa NS.PressureBC, boundary_conditions.u)
     ftemp = fill!(similar(x[1], prod(Np)), 0)
     ptemp = fill!(similar(x[1], prod(Np)), 0)
     needzeromean = !isdefinite
-    Lp = NS.sparseadapt(backend, Lp)
-    maximum(abs, Lp - Lp') < sqrt(eps(T)) * maximum(abs, Lp) || error("Matrix not symmetric")
-    Lp = @. (Lp + Lp') / 2
-    A = sparse(-Lp) # SPD form for CG
+    pin = needzeromean ? cache.pin : nothing
+    @assert cache.pin == pin "AMG cache pressure pin does not match the pressure boundary conditions"
+    keep = cache.keep  # all DOFs except `pin` (or 1:N when unpinned)
+    # Contiguous work vectors for the reduced system. Do NOT pass `view(v, keep)` to CG: a view
+    # with an index vector is not a strided array, so `mul!(y, A, x)` falls back to the generic
+    # dense matvec that calls A[i,j] for every entry: O(N²) per CG iteration.
+    bred = similar(ftemp, length(keep))
+    xred = similar(ptemp, length(keep))
+
+    # The matrix depends on ρ_eff, so it is reassembled on every call; only the sparsity
+    # patterns of Left/Right (and their pinned slices) are precomputed in `scr`.
+    if pin === nothing
+        Lp = NS.sparseadapt(backend, Left * Rinv * Right)
+        # Symmetry check + explicit symmetrization disabled for speed (~1.3 s per solve at n=100):
+        # Left*Rinv*Right is symmetric by construction up to round-off, and CG only needs mul!.
+        # maximum(abs, Lp - Lp') < sqrt(eps(T)) * maximum(abs, Lp) || error("Matrix not symmetric")
+        # Lp = @. (Lp + Lp') / 2
+        Ared = sparse(-Lp)
+        pinned_row = nothing
+    else
+        # Lp[keep, keep] assembled directly, without forming the full N×N Laplacian.
+        Lpred = LeftReduced * Rinv * RightReduced
+        Lpred = NS.sparseadapt(backend, Lpred)
+        # Disabled for speed, see unpinned branch above.
+        # maximum(abs, Lpred - Lpred') < sqrt(eps(T)) * maximum(abs, Lpred) || error("Reduced matrix not symmetric")
+        # Lpred = @. (Lpred + Lpred') / 2
+        Ared = sparse(-Lpred)  # -Lp is positive (semi)definite, as CG requires
+        # Row `pin` of -Lp restricted to the kept columns (symmetrized like Ared). The pinned
+        # equation is not solved by CG; it is only used afterwards to check the residual.
+        pinned_row = vec(-(
+            LeftPin * Rinv * RightReduced +
+            adjoint(LeftReduced * Rinv * RightPin)
+        ) / 2)
+    end
 
     function psolve!(p)
         # RHS for CG is exactly the interior pressure RHS currently stored in p[Ip].
         rhs_view = view(view(p, Ip), :)
         copyto!(view(ftemp, :), rhs_view)
-        needzeromean && (ftemp .-= sum(ftemp) / length(ftemp))   # project onto range space
+        # Singular case: the RHS must sum to zero (compatibility). Removing the mean guarantees
+        # this, so the dropped pinned equation is then satisfied automatically.
+        needzeromean && (ftemp .-= sum(ftemp) / length(ftemp))
 
-        fill!(ptemp, zero(T))
-        @assert length(ftemp) == size(A, 1)
+        fill!(ptemp, zero(T))  # also sets p[pin] = 0
+        @assert length(ftemp) == prod(Np)
         @assert length(rhs_view) == length(ftemp) "CG RHS length mismatch with interior pressure RHS"
+        bred .= view(ftemp, keep)  # gather into contiguous buffers (see comment above)
+        fill!(xred, zero(T))
+        if cache.needs_rebuild
+            # Window shift moved the interface a full cell relative to the stale AMG hierarchy,
+            # which would leave CG unconverged at maxiter. Rebuild from the current matrix first.
+            @info "Rebuilding AMG preconditioner after window shift" cg_calls = cache.n_calls
+            new_cache = init_AMGCache(Symmetric(Ared))
+            cache.ml = new_cache.ml
+            cache.Pl = new_cache.Pl
+            cache.last_rebuild_call = cache.n_calls
+            cache.needs_rebuild = false
+        end
         println("Start CG solve")
         _, hist = IS.cg!(
-            ptemp,
-            A,
-            ftemp;
+            xred,
+            Ared,
+            bred;
             Pl = cache.Pl,
             abstol = T(1e-12),
             reltol = T(1e-8),
@@ -114,11 +159,36 @@ function psolver_direct_matrix_variable_ρ(setup, Rinv, scr) # ; kwargs...
             log = true,
         )
         println("CG solve finished")
+        view(ptemp, keep) .= xred  # scatter back; ptemp[pin] stays 0
+
+        if pin !== nothing
+            # Residual of the dropped equation: (-Lp x)[pin] - b[pin], with x[pin] = 0.
+            pinned_residual = dot(pinned_row, xred) - ftemp[pin]
+            rhs_norm = norm(bred)
+            residual_tolerance = T(10) * (T(1e-12) + T(1e-8) * rhs_norm)
+            @info "Pinned pressure equation residual" pinned_index = pin abs_residual = abs(pinned_residual) rhs_norm relative_residual = abs(pinned_residual) / max(rhs_norm, eps(T)) tolerance = residual_tolerance
+            if !isfinite(pinned_residual) || abs(pinned_residual) > residual_tolerance
+                @warn "Pinned pressure equation is not satisfied; check RHS compatibility and CG convergence" pinned_index = pin pinned_residual residual_tolerance cg_converged = hist.isconverged cg_iters = hist.iters
+            end
+        end
+
         ptemp .*= -one(T)  # solve (-Lp) x = rhs -> physical pressure is p = -x
         cache.n_calls += 1
 
-        needzeromean && (ptemp .-= sum(ptemp) / length(ptemp))   # zero-mean solution
+        # No zero-mean shift: the gauge is fixed by p[pin] = 0 (only ∇p enters the projection).
+
         copyto!(view(view(p, Ip), :), view(ptemp, :))
+
+        if hist.iters > 20 # && cache.n_calls - cache.last_rebuild_call >= 5
+            @info "Rebuilding AMG preconditioner after slow CG convergence" cg_iters = hist.iters cg_calls = cache.n_calls
+            # Ared is already reduced, so no pin here; keep the original cache.pin/keep.
+            new_cache = init_AMGCache(Symmetric(Ared))
+            cache.ml = new_cache.ml
+            cache.Pl = new_cache.Pl
+            cache.last_rebuild_call = cache.n_calls
+        else
+            @info "Not rebuilding" cg_iters = hist.iters cg_calls = cache.n_calls last_rebuild_call = cache.last_rebuild_call
+        end
         return hist
     end
 end
@@ -183,7 +253,7 @@ Wray's low-storage RK3 method is used, which only relies on two
 temporary registers `F` and `U0` (same size as `U`).
 In addition, we need a pressure register `p` and a surface tension register `tension`.
 """
-function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, rebuild, last_rebuild)
+function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, velocity_map=map_velocity_cubic)
     # RK coefficients
     a = 8 / 15, 5 / 12, 3 / 4
     b = 1 / 4, 0.0
@@ -204,7 +274,7 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         Dynamic_SH = Y2r(Bub, Precomp_SH)
         # println("coefs: $(Bub.c)")
         vol = volume(Dynamic_SH)
-        println("volume: $(vol)")
+        println("volume change [%]: $((vol/(4/3* π *Bub.R^3) - 1.0)*100)")
         # Apply right-hand side function to current state U, put in F
         compute_fractions_SH!(fractions, sdf, Bub, Precomp_SH, setup) # Current phase fractions
 
@@ -226,14 +296,21 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         ycub .= ycub .+ Bub.centr[2]
         zcub .= zcub .+ Bub.centr[3] 
         # u_cub = map_velocity(U.u, setup, xcub, ycub, zcub)
-        u_cub = map_velocity_cubic(U.u, setup, xcub, ycub, zcub)
+        u_cub = velocity_map(U.u, setup, xcub, ycub, zcub)
+
+        # for testing surface divergence (solenoidal interpolation necessary or not)
+        # flux = surface_flux(Precomp_SH, Dynamic_SH, u_cub)
+        # coef_rate = 4 * π / length(Precomp_SH.ϕ) * Dynamic_SH.r.^2 
+        # @info "bubble surface flux" stage = i outward_flux = flux relative_volume_rate = flux / vol
+        ######################
         dc_dt, dcentr_dt = time_step(Bub, Precomp_SH, Dynamic_SH, u_cub, vol)
 
         # Evolve U: flow field
         t = t0 + rk_c[i] * dt
         @. U.u = U0.u + a[i] * dt * F.u
         NS.apply_bc_u!(U.u, t, setup)
-        div_pre_l2, div_pre_linf = divergence_stats!(scr.divbuf, U.u, setup)
+
+        # div_pre_l2, div_pre_linf = divergence_stats!(scr.divbuf, U.u, setup)
 
 
         # BLAS.set_num_threads(6)
@@ -246,20 +323,12 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         # println("Finished velocity projection")
         NS.apply_bc_u!(U.u, t, setup)
         # println("Setting up divergence stats")
-        div_post_l2, div_post_linf = divergence_stats!(scr.divbuf, U.u, setup)
-        cg_res = isempty(hist[:resnorm]) ? eltype(U.u)(NaN) : last(hist[:resnorm])
-        @info "projection (matrix)" stage = i cg_iters = hist.iters cg_converged = hist.isconverged cg_resnorm = cg_res div_pre_l2 = div_pre_l2 div_post_l2 = div_post_l2 div_pre_linf = div_pre_linf div_post_linf = div_post_linf
+
+        # div_post_l2, div_post_linf = divergence_stats!(scr.divbuf, U.u, setup)
+        # cg_res = isempty(hist[:resnorm]) ? eltype(U.u)(NaN) : last(hist[:resnorm])
+        # @info "projection (matrix)" stage = i cg_iters = hist.iters cg_converged = hist.isconverged cg_resnorm = cg_res div_pre_l2 = div_pre_l2 div_post_l2 = div_post_l2 div_pre_linf = div_pre_linf div_post_linf = div_post_linf
         ##################################################################################
         # BLAS.set_num_threads(1)     # avoid oversubscription of threads, competing with julia Threads
-        if hist.iters > 140 && last_rebuild > 100
-            @info "Rebuilding Poisson matrix due to slow convergence" cg_iters = hist.iters last_rebuild = last_rebuild
-            rebuild = true
-            last_rebuild = 0
-        else
-            rebuild = false
-            last_rebuild += 1
-        end
-
         # div_pre_l2, div_pre_linf = divergence_stats!(divbuf, U.u, setup)
         # u_before_proj = copy(U.u)
         # proj_stats = project_vd!(U.u, sdf, jumps, dt, setup; psolver, p)
@@ -286,14 +355,27 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         NS.apply_bc_u!(U.u, t, setup)
     end
 
+    # # Enforce volume conservation after each full step:
+    # Dynamic_SH = Y2r(Bub, Precomp_SH)
+    # scale = ((4/3* π *Bub.R^3) / volume(Dynamic_SH))^(1 / 3)
+    # @. U.c *= scale
+
     # Window shifting: check whether bubble centroid has moved up a cell
     if U.centr[3] > scr.centroid0[3] + setup.Δ[3][1]  # assuming uniform grid
         @info "Bubble centroid moved up a cell, shifting window" old_centr = scr.centroid0 new_centr = U.centr
         U.centr[3] -= setup.Δ[3][1]  # shift bubble centroid down by one cell
         # Add scratch temporary u if ever on GPU!
         @views U.u[:, :, 2:end-2, :] .= U.u[:, :, 3:end-1, :]   # shift velocity field down by one cell, don't touch ghost cells
-        @views U.u[:, :, end-1, :] .= 2*U.u[:, :, end-2, :] .- U.u[:, :, end-3, :]  # linear extrapolation for top interior cell
-        NS.apply_bc_u!(U.u, t, setup) 
+        # New top interior layer: keep the pre-shift top-layer values (zero-gradient closure).
+        # NOTE: do NOT linearly extrapolate here (2*u[end-2] - u[end-3]): each shift then fabricates
+        # the new layer from the previously fabricated one, an amplifying recurrence that grew the
+        # top-layer velocity exponentially (~x18 over 20 shifts) and eventually destroyed the run.
+        # Zero-gradient is the non-amplifying approximation of the decaying far-field disturbance;
+        # with a taller domain (bubble top far from the wall), quiescent inflow u .= 0 is the
+        # physically exact far-field closure.
+        @views U.u[:, :, end-1, :] .= U.u[:, :, end-2, :]
+        NS.apply_bc_u!(U.u, t, setup)
+        scr.cache.needs_rebuild = true  # density field shifted a cell; stale AMG preconditioner stalls CG
     end
     # Full time step
     t = t0 + dt

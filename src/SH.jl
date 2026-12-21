@@ -70,6 +70,28 @@ function get_SH(ℓₘ, ϕ, θ)
     end
 end
 
+"Reusable task-local SphericalHarmonics buffer (real harmonics, degree ℓₘ); see `SH_radius`."
+function _SH_cache(ℓₘ)
+    get!(task_local_storage(), (:SH_radius_cache, ℓₘ)) do
+        SphericalHarmonics.cache(Float64, ℓₘ, SHType = SphericalHarmonics.RealHarmonics())
+    end::typeof(SphericalHarmonics.cache(Float64, 0, SHType = SphericalHarmonics.RealHarmonics()))
+end
+
+"""
+Bubble radius r(ϕ, θ) = Σ cₗₘ Yₗₘ(ϕ, θ) at a single direction, without allocating.
+Equivalent to `dot(c, get_SH(ℓₘ, ϕ, θ))`, but reuses a preallocated SphericalHarmonics cache
+(Legendre + Ylm buffers). The cache is stored in task-local storage: AK.foreachindex runs each
+chunk on its own task, so every task gets its own buffer (thread-safe, also under task migration).
+A cache is allocated only once per task (≈ #threads per kernel launch), not once per point.
+"""
+function SH_radius(c, ℓₘ, ϕ, θ)
+    S = _SH_cache(ℓₘ)
+    # Same argument order as get_SH: our polar angle ϕ is the package's θ, azimuth θ is its ϕ.
+    SphericalHarmonics.computePlmcostheta!(S, ϕ, ℓₘ)
+    Y = SphericalHarmonics.computeYlm!(S, ϕ, θ, ℓₘ)
+    return dot(c, Y)
+end
+
 """
 Evaluate all spherical harmonics up to and including order ℓₘ at spherical design cubature points (ϕ, θ). 
 Also evaluates first order partial derivatives of the spherical harmonics.
@@ -129,16 +151,12 @@ function get_SH_der(ℓₘ, ϕ, θ)
 end
 
 """
-Evaluate all spherical harmonics up to and including order ℓₘ at spherical design cubature points (ϕ, θ). 
-Also evaluates first and second order partial derivatives of the spherical harmonics.
+All ℓₘ-dependent (angle-independent) data used by `get_SH_der2`: mode index sets, clamped
+column indices into the Legendre matrix P, and the coefficient row vectors and 0/1 masks of the
+derivative formulas. Compute once and pass to `get_SH_der2` to avoid rebuilding it per point.
+Expressions are copied verbatim from the original formulas, so results are bit-identical.
 """
-function get_SH_der2(ℓₘ, ϕ, θ)
-    nbf = (ℓₘ + 1)^2  # number of basis functions (spherical harmonics)
-    ϕv = ndims(ϕ) == 0 ? [ϕ] : vec(ϕ)
-    θv = ndims(θ) == 0 ? [θ] : vec(θ)
-    length(ϕv) == length(θv) || throw(ArgumentError("ϕ and θ must have the same length"))
-    θmat = reshape(θv, :, 1)
-
+function SH_der2_coeffs(ℓₘ)
     modes = ML(0:ℓₘ)                # (ℓ, m) tuples
     ℓs = first.(modes)              # ℓ values, in storage order
     ms = last.(modes)               # m values, in storage order
@@ -160,60 +178,99 @@ function get_SH_der2(ℓₘ, ϕ, θ)
         end
     end
 
-    Ytemp = SphericalHarmonics.computeYlm.(ϕv, θv, lmax = ℓₘ, 
-                                        SHType = SphericalHarmonics.RealHarmonics())
-    Ptemp = SphericalHarmonics.computePlmcostheta.(ϕv, ℓₘ)   # only nonnegative m by default
+    nP = (ℓₘ * (ℓₘ + 1)) ÷ 2 + ℓₘ + 1          # number of Legendre columns (m ≥ 0)
+    ℓn = ℓs[neg]; mn = abs.(ms[neg])            # negative-m modes: ℓ and |m|
+    ℓp = ℓs[pos]; mp = ms[pos]                  # positive-m modes
+    ℓz = ℓs[zero]                               # m = 0 modes
 
-    Y = zeros(Float64, length(ϕv), nbf) # convert to matrix
-    P = zeros(Float64, length(ϕv), length(ms_nonneg))
+    return (; ℓs, ms, pos, neg, zero, one, mone, two, mtwo, nonneg_zero, nonneg_pos, nonneg_neg, m_flip, nP,
+        # clamped / shifted column indices into P
+        iz1 = clamp.(nonneg_zero .+ 1, 1, nP), iz2 = clamp.(nonneg_zero .+ 2, 1, nP),
+        in1 = clamp.(nonneg_neg .+ 1, 1, nP), in2 = clamp.(nonneg_neg .+ 2, 1, nP),
+        inm1 = nonneg_neg .- 1, inm2 = clamp.(nonneg_neg .- 2, 1, nP),
+        ip1 = clamp.(nonneg_pos .+ 1, 1, nP), ip2 = clamp.(nonneg_pos .+ 2, 1, nP),
+        ipm1 = nonneg_pos .- 1, ipm2 = clamp.(nonneg_pos .- 2, 1, nP),
+        # azimuthal factors (row vectors)
+        mn_row = mn', mp_row = mp', negmp_row = - mp',
+        negms = - ms', negms2 = - ((ms).^2)',
+        # dY_dϕ
+        cz = sqrt.(ℓz .* (ℓz .+ 1) / 2.)',
+        cn1 = sqrt.((ℓn .- mn) .* (ℓn .+ mn .+ 1))', kn1 = (ℓn .!= mn)', cn2 = sqrt.((ℓn .+ mn) .* (ℓn .- mn .+ 1))',
+        cp1 = sqrt.((ℓp - mp) .* (ℓp + mp .+ 1))', kp1 = (ℓp .!= mp)', cp2 = sqrt.((ℓp + mp) .* (ℓp - mp .+ 1))',
+        # d²Y_dϕ², negative m
+        dn1 = sqrt.((ℓn - mn .- 1) .* (ℓn - mn) .* (ℓn + mn .+ 1) .* (ℓn + mn .+ 2))', kn2 = (mn .+ 2 .≤ ℓn)',
+        dn2 = 2. * ((ℓn + mn) .* (ℓn - mn) + ℓn)',
+        dn3 = ((ℓn + mn) .* (ℓn - mn .+ 1))', kn3 = (mn .== 1)',
+        dn4 = sqrt.((ℓn + mn .- 1) .* (ℓn + mn) .* (ℓn - mn .+ 1) .* (ℓn - mn .+ 2))', kn4 = (mn .!= 1)',
+        # d²Y_dϕ², m = 0
+        dz1 = sqrt.((ℓz .+ 2) .* (ℓz .+ 1) .* ℓz .* (ℓz .- 1))', dz2 = (ℓz .* (ℓz .+ 1))',
+        # d²Y_dϕ², positive m
+        dp1 = sqrt.((ℓp - mp .- 1) .* (ℓp - mp) .* (ℓp + mp .+ 1) .* (ℓp + mp .+ 2))', kp2 = (mp .+ 2 .≤ ℓp)',
+        dp2 = 2. * ((ℓp + mp) .* (ℓp - mp) + ℓp)',
+        dp3 = ((ℓp + mp) .* (ℓp - mp .+ 1))', kp3 = (mp .== 1)',
+        dp4 = sqrt.((ℓp + mp .- 1) .* (ℓp + mp) .* (ℓp - mp .+ 1) .* (ℓp - mp .+ 2))', kp4 = (mp .!= 1)',
+    )
+end
 
+"""
+Evaluate all spherical harmonics up to and including order ℓₘ at spherical design cubature points (ϕ, θ). 
+Also evaluates first and second order partial derivatives of the spherical harmonics.
+Pass `C = SH_der2_coeffs(ℓₘ)` when calling repeatedly (e.g. per interface face) to skip rebuilding
+the ℓₘ-only data. Returned index vectors (ℓs, ms, one, ...) are shared with `C`: do not mutate.
+"""
+function get_SH_der2(ℓₘ, ϕ, θ, C = SH_der2_coeffs(ℓₘ))
+    nbf = (ℓₘ + 1)^2  # number of basis functions (spherical harmonics)
+    @assert length(C.ms) == nbf "SH_der2_coeffs built for a different ℓₘ"
+    ϕv = ndims(ϕ) == 0 ? [ϕ] : vec(ϕ)
+    θv = ndims(θ) == 0 ? [θ] : vec(θ)
+    length(ϕv) == length(θv) || throw(ArgumentError("ϕ and θ must have the same length"))
+    θmat = reshape(θv, :, 1)
+
+    # Ylm and Plm(cos ϕ) per point, via the reusable task-local buffer (see SH_radius).
+    Y = zeros(Float64, length(ϕv), nbf)
+    P = zeros(Float64, length(ϕv), C.nP)
+    S = _SH_cache(ℓₘ)
     for i = 1:length(ϕv)
-        Y[i, :] .= Ytemp[i][:]
-        P[i, :] .= Ptemp[i][:]
+        SphericalHarmonics.computePlmcostheta!(S, ϕv[i], ℓₘ)
+        P[i, :] .= S.P
+        Y[i, :] .= SphericalHarmonics.computeYlm!(S, ϕv[i], θv[i], ℓₘ)
     end
 
-    Ytemp = 0; Ptemp = 0    # free
+    # Azimuthal trig factors, each evaluated once (were recomputed in several formulas).
+    sneg = sin.(C.mn_row .* θmat); cneg = cos.(C.mn_row .* θmat)
+    spos = sin.(C.mp_row .* θmat); cpos = cos.(C.mp_row .* θmat)
+
+    Pc(idx) = view(P, :, idx)  # column views instead of copies
 
     dY_dϕ = zeros(Float64, length(ϕv), nbf)
-    dY_dϕ[:, zero] .= sqrt.(ℓs[zero] .* (ℓs[zero] .+ 1) / 2.)' .* P[:, clamp.(nonneg_zero .+ 1, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)]
-    Y_ϕ_neg = (
-            sqrt.((ℓs[neg] .- abs.(ms[neg])) .* (ℓs[neg] .+ abs.(ms[neg]) .+ 1))' .* P[:, clamp.(nonneg_neg .+ 1, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)] .* (ℓs[neg] .!= abs.(ms[neg]))'
-            - sqrt.((ℓs[neg] .+ abs.(ms[neg])) .* (ℓs[neg] .- abs.(ms[neg]) .+ 1))' .* P[:, nonneg_neg .- 1]
-        ) / 2.
-    Y_ϕ_pos = (
-            sqrt.((ℓs[pos] - ms[pos]) .* (ℓs[pos] + ms[pos] .+ 1))' .* P[:, clamp.(nonneg_pos .+ 1, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)] .* (ℓs[pos] .!= ms[pos])'
-            - sqrt.((ℓs[pos] + ms[pos]) .* (ℓs[pos] - ms[pos] .+ 1))' .* P[:, nonneg_pos .- 1]
-        ) / 2.
-    dY_dϕ[:, neg] .= sin.(abs.(ms[neg])' .* θmat) .* Y_ϕ_neg
-    dY_dϕ[:, pos] .= cos.(ms[pos]' .* θmat) .* Y_ϕ_pos
+    dY_dϕ[:, C.zero] .= C.cz .* Pc(C.iz1)
+    Y_ϕ_neg = (C.cn1 .* Pc(C.in1) .* C.kn1 .- C.cn2 .* Pc(C.inm1)) ./ 2.
+    Y_ϕ_pos = (C.cp1 .* Pc(C.ip1) .* C.kp1 .- C.cp2 .* Pc(C.ipm1)) ./ 2.
+    dY_dϕ[:, C.neg] .= sneg .* Y_ϕ_neg
+    dY_dϕ[:, C.pos] .= cpos .* Y_ϕ_pos
 
-    dY_dθ = - ms' .* Y[:, m_flip]
+    dY_dθ = C.negms .* view(Y, :, C.m_flip)
 
-    d²Y_dθ² = - ((ms).^2)' .* Y
+    d²Y_dθ² = C.negms2 .* Y
 
     d²Y_dθdϕ = zeros(Float64, length(ϕv), nbf)
-    d²Y_dθdϕ[:, neg] .= abs.(ms[neg])' .* cos.(abs.(ms[neg])' .* θmat) .* Y_ϕ_neg
-    d²Y_dθdϕ[:, pos] .= - ms[pos]' .* sin.(ms[pos]' .* θmat) .* Y_ϕ_pos
+    d²Y_dθdϕ[:, C.neg] .= C.mn_row .* cneg .* Y_ϕ_neg
+    d²Y_dθdϕ[:, C.pos] .= C.negmp_row .* spos .* Y_ϕ_pos
 
     d²Y_dϕ² = zeros(Float64, length(ϕv), nbf)
-    d²Y_dϕ²[:, neg] .= sin.(abs.(ms[neg])' .* θmat) .* (sqrt.((ℓs[neg] - abs.(ms[neg]) .- 1) .* (ℓs[neg] - abs.(ms[neg])) .* (ℓs[neg] + abs.(ms[neg]) .+ 1) .* (ℓs[neg] + abs.(ms[neg]) .+ 2))' .* 
-                        P[:, clamp.(nonneg_neg .+ 2, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)] .* (abs.(ms[neg]) .+ 2 .≤ ℓs[neg])'
-                        - 2. * ((ℓs[neg] + abs.(ms[neg])) .* (ℓs[neg] - abs.(ms[neg])) + ℓs[neg])' .* P[:, nonneg_neg]
-                        - ((ℓs[neg] + abs.(ms[neg])) .* (ℓs[neg] - abs.(ms[neg]) .+ 1))' .* P[:, nonneg_neg] .* (abs.(ms[neg]) .== 1)'
-                        + sqrt.((ℓs[neg] + abs.(ms[neg]) .- 1) .* (ℓs[neg] + abs.(ms[neg])) .* (ℓs[neg] - abs.(ms[neg]) .+ 1) .* (ℓs[neg] - abs.(ms[neg]) .+ 2))' .*
-                        P[:, clamp.(nonneg_neg .- 2, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)] .* (abs.(ms[neg]) .!= 1)'
-        ) / 4.
-    d²Y_dϕ²[:, zero] .= (sqrt.((ℓs[zero] .+ 2) .* (ℓs[zero] .+ 1) .* ℓs[zero] .* (ℓs[zero] .- 1))' .* P[:, clamp.(nonneg_zero .+ 2, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)]
-                        - (ℓs[zero] .* (ℓs[zero] .+ 1))' .* P[:, nonneg_zero]
-        ) / (2. * sqrt(2.))
-    d²Y_dϕ²[:, pos] .= cos.(ms[pos]' .* θmat) .* (sqrt.((ℓs[pos] - ms[pos] .- 1) .* (ℓs[pos] - ms[pos]) .* (ℓs[pos] + ms[pos] .+ 1) .* (ℓs[pos] + ms[pos] .+ 2))' .* 
-                        P[:, clamp.(nonneg_pos .+ 2, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)] .* (ms[pos] .+ 2 .≤ ℓs[pos])'
-                        - 2. * ((ℓs[pos] + ms[pos]) .* (ℓs[pos] - ms[pos]) + ℓs[pos])' .* P[:, nonneg_pos] 
-                        - ((ℓs[pos] + ms[pos]) .* (ℓs[pos] - ms[pos] .+ 1))' .* P[:, nonneg_pos] .* (ms[pos] .== 1)'
-                        + sqrt.((ℓs[pos] + ms[pos] .- 1) .* (ℓs[pos] + ms[pos]) .* (ℓs[pos] - ms[pos] .+ 1) .* (ℓs[pos] - ms[pos] .+ 2))' .*
-                        P[:, clamp.(nonneg_pos .- 2, 1, (ℓₘ * (ℓₘ + 1)) ÷ 2 .+ ℓₘ .+ 1)] .* (ms[pos] .!= 1)'
-        ) / 4.
+    d²Y_dϕ²[:, C.neg] .= sneg .* (C.dn1 .* Pc(C.in2) .* C.kn2
+                        .- C.dn2 .* Pc(C.nonneg_neg)
+                        .- C.dn3 .* Pc(C.nonneg_neg) .* C.kn3
+                        .+ C.dn4 .* Pc(C.inm2) .* C.kn4
+        ) ./ 4.
+    d²Y_dϕ²[:, C.zero] .= (C.dz1 .* Pc(C.iz2) .- C.dz2 .* Pc(C.nonneg_zero)) ./ (2. * sqrt(2.))
+    d²Y_dϕ²[:, C.pos] .= cpos .* (C.dp1 .* Pc(C.ip2) .* C.kp2
+                        .- C.dp2 .* Pc(C.nonneg_pos)
+                        .- C.dp3 .* Pc(C.nonneg_pos) .* C.kp3
+                        .+ C.dp4 .* Pc(C.ipm2) .* C.kp4
+        ) ./ 4.
 
+    (; ℓs, ms, one, mone, zero, two, mtwo) = C
     return (; Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo)
 end
 
@@ -232,7 +289,7 @@ function bubble_setup(ncub, ℓₘ, R, σ, L)
     (; Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo) = get_SH_der2(ℓₘ, ϕ, θ)
     Precomp_SH = (; ϕ, θ, Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo)
 
-    centr = [L/2, L/2, 5*L/4]           # centroid position
+    centr = [L/2, L/2, 2*L/3]           # centroid position; must match scr.centroid0 (window anchor) to avoid startup window shifts
     V = volume(Y2r((; c), Precomp_SH)) # total bubble volume from current SH shape
     Bub = (; c, centr, V, σ, R)
 
@@ -374,6 +431,18 @@ Compute total bubble surface area.
 function surface_area(dS, ϕ)
     S = 4. * π / length(ϕ) * sum(dS)
     return S 
+end
+
+"""
+Integrate outward velocity flux over the bubble surface using the spherical design quadrature.
+Positive flux indicates increasing volume.
+"""
+function surface_flux(Precomp_SH, Dynamic_SH, u)
+    dS = surface_element(Precomp_SH, Dynamic_SH)
+    _, _, _, nx, ny, nz = unit_normal(Precomp_SH, Dynamic_SH)
+    return 4. * π / length(dS) * sum(eachindex(dS)) do i
+        dS[i] * (u[i, 1] * nx[i] + u[i, 2] * ny[i] + u[i, 3] * nz[i])
+    end
 end
 
 """
