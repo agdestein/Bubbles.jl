@@ -101,7 +101,7 @@ function psolver_direct_matrix_variable_ρ(setup, Rinv, scr) # ; kwargs...
     # The matrix depends on ρ_eff, so it is reassembled on every call; only the sparsity
     # patterns of Left/Right (and their pinned slices) are precomputed in `scr`.
     if pin === nothing
-        Lp = NS.sparseadapt(backend, Left * Rinv * Right)
+        Lp = Left * Rinv * Right
         # Symmetry check + explicit symmetrization disabled for speed (~1.3 s per solve at n=100):
         # Left*Rinv*Right is symmetric by construction up to round-off, and CG only needs mul!.
         # maximum(abs, Lp - Lp') < sqrt(eps(T)) * maximum(abs, Lp) || error("Matrix not symmetric")
@@ -111,7 +111,7 @@ function psolver_direct_matrix_variable_ρ(setup, Rinv, scr) # ; kwargs...
     else
         # Lp[keep, keep] assembled directly, without forming the full N×N Laplacian.
         Lpred = LeftReduced * Rinv * RightReduced
-        Lpred = NS.sparseadapt(backend, Lpred)
+        Lpred = Lpred
         # Disabled for speed, see unpinned branch above.
         # maximum(abs, Lpred - Lpred') < sqrt(eps(T)) * maximum(abs, Lpred) || error("Reduced matrix not symmetric")
         # Lpred = @. (Lpred + Lpred') / 2

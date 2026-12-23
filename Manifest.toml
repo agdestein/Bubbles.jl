@@ -1,8 +1,8 @@
 # This file is machine-generated - editing it directly is not advised
 
 julia_version = "1.12.7"
-manifest_format = "2.0"
-project_hash = "0e029981c1b42fb6d8f0d02257f3032638591f6a"
+manifest_format = "2.1"
+project_hash = "18f1004c70d28efe26de8670107e9b2f8533f13b"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -248,7 +248,7 @@ version = "5.3.1"
     MarkdownAST = "d0879d2d-cac2-40c8-9cee-1863dc0c7391"
 
 [[deps.Bubbles]]
-deps = ["AcceleratedKernels", "Adapt", "AlgebraicMultigrid", "CUDA", "CUDSS", "CairoMakie", "ForwardDiff", "IncompressibleNavierStokes", "Interpolations", "LinearAlgebra", "Makie", "Printf", "ReadVTK", "SphericalHarmonicModes", "SphericalHarmonics", "StaticArrays", "WGLMakie", "WriteVTK"]
+deps = ["AcceleratedKernels", "Adapt", "AlgebraicMultigrid", "CUDA", "CUDSS", "CairoMakie", "ForwardDiff", "IncompressibleNavierStokes", "Interpolations", "IterativeSolvers", "KernelAbstractions", "LinearAlgebra", "Makie", "Printf", "ReadVTK", "SphericalHarmonicModes", "SphericalHarmonics", "StaticArrays", "WGLMakie", "WriteVTK"]
 path = "."
 uuid = "2a0f4d17-da21-405a-a72d-493c57768bbc"
 version = "1.0.0"
@@ -964,10 +964,10 @@ uuid = "905a6f67-0a94-5f89-b386-d35d92009cd1"
 version = "3.2.2+0"
 
 [[deps.IncompressibleNavierStokes]]
-deps = ["Adapt", "Atomix", "ChainRulesCore", "DocStringExtensions", "FFTW", "IterativeSolvers", "KernelAbstractions", "LinearAlgebra", "Observables", "PrecompileTools", "Printf", "Random", "SparseArrays", "StaticArrays", "Statistics", "WriteVTK"]
-git-tree-sha1 = "674dda7676f58b9a0b0f076d2b8904b79f6ee166"
+deps = ["Adapt", "Atomix", "ChainRulesCore", "DocStringExtensions", "FFTW", "KernelAbstractions", "LinearAlgebra", "Observables", "Printf", "Random", "SparseArrays", "StaticArrays", "Statistics", "WriteVTK"]
+git-tree-sha1 = "36c55c30094a88f3b854e748f202fbd3f046e60b"
 uuid = "5e318141-6589-402b-868d-77d7df8c442e"
-version = "4.0.0"
+version = "5.0.0"
 
     [deps.IncompressibleNavierStokes.extensions]
     AMGXExt = ["AMGX"]
@@ -2585,3 +2585,7 @@ deps = ["Artifacts", "JLLWrappers", "Libdl"]
 git-tree-sha1 = "2157099b8ffffc130d5ebc67d38ea501b6101f97"
 uuid = "dfaa095f-4041-5dcd-9319-2fabd8486b76"
 version = "4.2.0+0"
+
+[registries.General]
+url = "https://github.com/JuliaRegistries/General.git"
+uuid = "23338594-aafe-5451-b93e-139f81909106"

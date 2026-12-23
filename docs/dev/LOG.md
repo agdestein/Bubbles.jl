@@ -1,6 +1,6 @@
 # Log (newest on top)
 
-## 2026-12-24, phase 0: baseline
+## 2026-12-23, phase 0: baseline
 
 Environment: Julia 1.12.7, NS.jl 4.0.0, CUDA.jl 5.11.3 (`Manifest.toml` committed; it was in `.gitignore`).
 

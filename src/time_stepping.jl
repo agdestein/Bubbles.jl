@@ -5,7 +5,7 @@ include("SH.jl")    # import source code
 include("logging.jl")
 include("matrix_based.jl")
 # include("RK3.jl")
-const IS = NS.IterativeSolvers
+import IterativeSolvers as IS
 
 using Adapt
 using CUDA
