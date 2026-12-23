@@ -249,8 +249,8 @@ function solve!(p, mg::MultigridCG, f)
 
     A!(Aq, p)
     @. r = f - Aq
-    tol = max(reltol * norm(f), abstol)
-    res = norm(r)
+    tol = max(reltol * _norm(f), abstol)
+    res = _norm(r)
     iters = 0
     rz = α = one(res)
     fill!(q, 0)
@@ -270,12 +270,13 @@ function solve!(p, mg::MultigridCG, f)
         α = rz / dot(q, Aq)
         @. p += α * q
         @. r -= α * Aq
-        res = norm(r)
+        res = _norm(r)
         iters += 1
     end
     return (; iters, resnorm = res, converged = res <= tol)
 end
 
+_norm(a) = sqrt(dot(a, a))   # faster than CUBLAS nrm2
 _dot(a::AbstractArray{T}, b::AbstractArray{T}) where {T} = dot(a, b)
 _dot(a, b) = mapreduce((x, y) -> x * oftype(x, y), +, a, b)
 

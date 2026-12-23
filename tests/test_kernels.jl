@@ -31,7 +31,7 @@ cases = [case_lamb(), case_rise(),
         quiet(() -> poisson_var_ρ_mat!(pc, s.jumps, s.ρ_eff, setup, uc, a, case.dt, 1, merge(s.scr, (; abstol = 0.0, reltol = 1e-12))))
         project_var_ρ_mat!(uc, pc, s.ρ_eff, s.jumps, setup, a, case.dt, 1, s.scr)
         pg, up = NS.scalarfield(g.setup), copy(ug)
-        g13 = merge(g.scr, (; mg = multigrid_cg(g.setup; abstol = 0.0, reltol = 1e-13)))
+        g13 = merge(g.scr, (; mg = multigrid_cg(g.setup; abstol = 0.0, reltol = 1e-12)))
         pressure_step!(up, pg, ρg, jg, adt, g.setup, g13)
         e_p = rel(inner(up), inner(uc))
         # surface points, plus random points near the domain edge

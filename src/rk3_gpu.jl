@@ -23,16 +23,24 @@ end
     return rp - SH_radius_point(c, tab, ℓₘ, n...)
 end
 
-"Face densities and pressure jumps, as `potential_and_var_ρ!`."
-@kernel function _face_densities!(ρ_eff, jumps, @Const(sdf), xp, xu, Δu, Iu, c, tab, ℓₘ, centr, σ, ρl, ρg)
-    i, j, k, dim = @index(Global, NTuple)
+# Face densities and pressure jumps, as `potential_and_var_ρ!`, in two kernels: all faces away from the
+# interface, then the box around the bubble (`offset`) with the costly work on the cut faces.
+@kernel function _bulk_densities!(ρ_eff, jumps, @Const(sdf), Iu, ρl, ρg)
+    I = @index(Global, Cartesian)
+    @inbounds ρ = sdf[I] < 0 ? ρg : ρl
+    @inbounds for d in 1:3
+        ρ_eff[I, d] = I in Iu[d] ? ρ : ρl
+        jumps[I, d] = 0
+    end
+end
+
+@kernel function _cut_faces!(ρ_eff, jumps, @Const(sdf), offset, xp, xu, Δu, Iu, c, tab, ℓₘ, centr, σ, ρl, ρg)
+    i0, j0, k0, dim = @index(Global, NTuple)
+    i, j, k = i0 + offset[1], j0 + offset[2], k0 + offset[3]
     I = CartesianIndex(i, j, k)
-    ρ, jump = oftype(ρg, ρl), zero(ρg)
     @inbounds if I in Iu[dim]
         left_inside = sdf[I] < 0
-        if left_inside == (sdf[right(I, dim)] < 0)
-            ρ = left_inside ? ρg : ρl
-        else
+        if left_inside != (sdf[right(I, dim)] < 0)
             # bisection for the interface between the two cell centres
             a = I[dim]
             xf = (xu[dim][1][i] - centr[1], xu[dim][2][j] - centr[2], xu[dim][3][k] - centr[3])
@@ -52,13 +60,11 @@ end
             rs = sqrt(x[1]^2 + x[2]^2 + x[3]^2)
             κ = SH_curvature_point(c, tab, ℓₘ, (x[1] / rs, x[2] / rs, x[3] / rs))
             frac_left = (xs - x1) / h
-            ρ = left_inside ? frac_left * ρg + (1 - frac_left) * ρl : frac_left * ρl + (1 - frac_left) * ρg
+            ρ_eff[I, dim] = left_inside ? frac_left * ρg + (1 - frac_left) * ρl : frac_left * ρl + (1 - frac_left) * ρg
             p_jump = -σ * κ / Δu[dim][a]
-            jump = left_inside ? -p_jump : p_jump   # signs consistent with ∇p, **not** -∇p
+            jumps[I, dim] = left_inside ? -p_jump : p_jump   # signs consistent with ∇p, **not** -∇p
         end
     end
-    @inbounds ρ_eff[I, dim] = ρ
-    @inbounds jumps[I, dim] = jump
 end
 
 # Kernels over cells instead of `AK.foreachindex` over linear indices (much faster on a GPU) ####
@@ -150,7 +156,7 @@ function gpu_scratch(setup, Bub, Precomp_SH, centroid0; T = Float32, abstol = 1e
     spline = spline_cache(setup, length(Precomp_SH.ϕ))   # also checks that the grid is uniform
     h = spline.h
     return (;
-        spline, h1 = inv.(h), area = prod(h) ./ h,
+        spline, x1 = map(x -> Array(x)[1], setup.xp), h1 = inv.(h), area = prod(h) ./ h,
         ℓₘ, tab = adapt(backend, SH_tables(ℓₘ)), c = adapt(backend, copy(Bub.c)),
         band = 2 * maximum(d -> maximum(diff(Array(d))), x), Δz = Array(setup.Δ[3])[2],
         mg = multigrid_cg(setup; T, abstol, reltol),
@@ -162,13 +168,20 @@ end
 "Distance function, face densities and jumps for the present bubble."
 function update_interface!(sdf, ρ_eff, jumps, Bub, Precomp_SH, setup, scr; params)
     (; backend, xp, xu, Δu, Iu) = setup
-    (; c, tab, ℓₘ, band) = scr
+    (; c, tab, ℓₘ, band, x1, h1) = scr
     (; densities) = params
     copyto!(c, Bub.c)
     centr = Tuple(Bub.centr)
     r_lo, r_hi = radius_bounds_SH(Bub, Precomp_SH)
     _distance!(backend)(sdf, xp, c, tab, ℓₘ, centr, r_lo, r_hi, band; ndrange = size(sdf))
-    _face_densities!(backend)(ρ_eff, jumps, sdf, xp, xu, Δu, Iu, c, tab, ℓₘ, centr, Bub.σ, float(densities.liquid), float(densities.gas); ndrange = size(ρ_eff))
+    ρl, ρg = float(densities.liquid), float(densities.gas)
+    _bulk_densities!(backend)(ρ_eff, jumps, sdf, Iu, ρl, ρg; ndrange = size(sdf))
+    # cells i with |xp[i] - centr| < r_hi + 2h, within the interior
+    box = ntuple(3) do d
+        first, last = ((centr[d] - x1[d]) .+ (-r_hi, r_hi)) .* h1[d] .+ 1
+        max(floor(Int, first) - 1, 2):min(ceil(Int, last) + 1, size(sdf, d) - 1)
+    end
+    _cut_faces!(backend)(ρ_eff, jumps, sdf, map(b -> Base.first(b) - 1, box), xp, xu, Δu, Iu, c, tab, ℓₘ, centr, Bub.σ, ρl, ρg; ndrange = (length.(box)..., 3))
     return nothing
 end
 
@@ -213,7 +226,8 @@ function rk3step_SH_gpu!(F, U0, U, t, dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff
         Dynamic_SH = Y2r(Bub, Precomp_SH)
         pts = stack(spc2cart(Dynamic_SH.r, ϕ, θ)) .+ Bub.centr'
         u_cub = map_velocity_spline!(scr.spline, U.u, pts, setup)
-        dc_dt, dcentr_dt = time_step(Bub, Precomp_SH, Dynamic_SH, u_cub, volume(Dynamic_SH))
+        # on another CPU thread, during the flow solve (Bub does not change before the end of the stage)
+        bubble_rate = Threads.@spawn time_step(Bub, Precomp_SH, Dynamic_SH, u_cub, volume(Dynamic_SH))
 
         # Flow: explicit terms
         update_interface!(sdf, ρ_eff, jumps, Bub, Precomp_SH, setup, scr; params)
@@ -227,6 +241,7 @@ function rk3step_SH_gpu!(F, U0, U, t, dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff
         NS.apply_bc_u!(U.u, t, setup)
 
         # Evolve bubble
+        dc_dt, dcentr_dt = fetch(bubble_rate)::NTuple{2,Vector{Float64}}
         @. U.c = U0.c + a[i] * dt * dc_dt
         @. U.centr = U0.centr + a[i] * dt * dcentr_dt
 
@@ -250,4 +265,75 @@ function rk3step_SH_gpu!(F, U0, U, t, dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff
         @views p[:, :, 2:end-2] .= sdf[:, :, 3:end-1]
     end
     return nothing
+end
+
+"""
+Run `nstep` steps with `rk3step_SH_gpu!`, writing the same files as `solveandplot_mat`: VTK snapshots
+(`vtk_every`), the bubble history (`log_every`) and .pvd collections in `outdir`; both can be used to restart.
+`setup` decides where the flow is solved (`backend = CUDABackend()`), `u` and `Bub` hold the initial state.
+Stops when the wall time exceeds `walltime` seconds (cluster jobs). Returns the state `U`.
+"""
+function solveandplot_gpu(u, Bub, setup, Precomp_SH;
+    params = getparams(), nstep = params.nstep, outdir = joinpath("output", "gpu"), vtk_every = 500, log_every = 1,
+    print_every = 100, centroid0 = copy(Bub.centr), restart = false, t0 = 0.0, itime0 = 0, walltime = Inf, kwargs...)
+    (; dt) = params
+    host = merge(setup, adapt(Array, (; setup.x, setup.xu, setup.xp, setup.Δ, setup.Δu, setup.A_stag)))
+    vtk_dir, bubble_log_path = joinpath(outdir, "vtk"), joinpath(outdir, "bubble_history.txt")
+    mkpath(vtk_dir)
+    restart || init_bubble_history_log(bubble_log_path, length(Bub.c))
+
+    ud = adapt(setup.backend, u)
+    U = (; u = ud, Bub.c, Bub.centr)
+    U0, F = map(copy, U), map(copy, U)
+    p, sdf = NS.scalarfield(setup), NS.scalarfield(setup)
+    ρ_eff, jumps = similar(ud), similar(ud)
+    scr = gpu_scratch(setup, Bub, Precomp_SH, centroid0; kwargs...)
+
+    nvis = 50
+    ϕvis = [ϕ for ϕ in range(0.001, 0.999π, nvis), _ in 1:nvis]
+    θvis = [θ for _ in 1:nvis, θ in range(0, 2π, nvis)]
+    Yvis = get_SH(scr.ℓₘ, ϕvis, θvis)
+    names = ("flow_centered", "staggered_x", "staggered_y", "staggered_z", "bubble_surface")
+    fractions, sdfh = zeros(size(p)), zeros(size(p))
+
+    function snapshot(itime, t)
+        # interface fields of the present state (the arrays of the step belong to its last stage)
+        update_interface!(sdf, ρ_eff, jumps, Bub, Precomp_SH, setup, scr; params)
+        compute_fractions_SH!(fractions, sdfh, Bub, Precomp_SH, host)
+        xb, yb, zb = spc2cart(Yvis * Bub.c, vec(ϕvis), vec(θvis))
+        write_vtk_snapshot!(vtk_dir, itime, t, host, U, fractions, ρ_eff, xb .+ Bub.centr[1], yb .+ Bub.centr[2], zb .+ Bub.centr[3], nvis)
+    end
+    # .pvd files from the snapshots on disk: also right after a restart
+    function collections()
+        for (name, prefix) in zip(names, ("flow_centered_", "staggered_x_", "staggered_y_", "staggered_z_", "bubble_"))
+            files = filter(f -> occursin(Regex("^$prefix\\d+\\.vt"), f), readdir(vtk_dir))
+            write_pvd(joinpath(vtk_dir, name * ".pvd"), [(parse(Int, match(r"(\d+)\.", f)[1]) * dt, f) for f in files])
+        end
+    end
+
+    t, prev_t, prev_centr = t0, t0, copy(Bub.centr)
+    start = time(); shifted = 0.0
+    restart || snapshot(0, t)
+    for itime in itime0+1:nstep
+        z = Bub.centr[3]
+        rk3step_SH_gpu!(F, U0, U, t, dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, scr, params)
+        t += dt
+        Bub.centr[3] < z - scr.Δz / 2 && (shifted += scr.Δz)   # window shift: keep it out of the velocity
+        if itime % log_every == 0 || itime == nstep
+            all(isfinite, Bub.c) || error("solution is not finite at step $itime")
+            vcom = (Bub.centr .- prev_centr .+ [0.0, 0.0, shifted]) ./ (t - prev_t)
+            append_bubble_history_log(bubble_log_path, t, itime, Bub.c, Bub.centr, vcom)
+            prev_t, shifted = t, 0.0; prev_centr .= Bub.centr
+            if itime % print_every == 0
+                ms = 1e3 * (time() - start) / (itime - itime0)
+                vol = volume((; r = Precomp_SH.Y * Bub.c)) / (4 / 3 * π * Bub.R^3) - 1
+                @info "step $itime / $nstep" t vcom volume_change = vol iterations = scr.iters ms_per_step = round(ms; digits = 1)
+            end
+        end
+        stop = time() - start > walltime
+        (itime % vtk_every == 0 || itime == nstep || stop) && snapshot(itime, t)
+        stop && (@info "Wall time reached, restart from step $itime"; break)
+    end
+    collections()
+    return U
 end
