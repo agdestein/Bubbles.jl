@@ -260,8 +260,8 @@ function map_velocity(u, setup, xcub, ycub, zcub)
     return ucub
 end
 
-function applygravity!(f)
-    g = getparams().gravity
+function applygravity!(f; params = getparams())
+    g = params.gravity
     AK.foreachindex(f) do ilin
         II = CartesianIndices(f)[ilin]
         dim = II.I[4]   # 4 in 3D
@@ -270,9 +270,9 @@ function applygravity!(f)
     end
 end
 
-function apply_effective_gravity!(f, ρ_eff, setup)
-    g = getparams().gravity
-    (; densities) = getparams()
+function apply_effective_gravity!(f, ρ_eff, setup; params = getparams())
+    g = params.gravity
+    (; densities) = params
     (; Iu) = setup
     ρ_ref = densities.liquid
 
@@ -321,9 +321,9 @@ end
     - μ_eff * (NS.δ(setup, u, i, j, I) + NS.δ(setup, u, j, i, I))
 end
 
-function convectiondiffusion_nonconstant_SH!(f, u, sdf, ρ_eff, setup)
+function convectiondiffusion_nonconstant_SH!(f, u, sdf, ρ_eff, setup; params = getparams())
     (; Iu) = setup
-    (; viscosities, densities) = getparams()
+    (; viscosities, densities) = params
     AK.foreachindex(f) do ilin
         II = CartesianIndices(f)[ilin]
         i, j, k, dim = II.I
@@ -693,9 +693,9 @@ function poisson_and_project_var_ρ!(u, jumps, ρ_eff, adt, setup; p, scr, stage
     return nothing
 end
 
-function potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
+function potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup; params = getparams())
     (; Iu, Δu) = setup
-    (; densities) = getparams()
+    (; densities) = params
 
     fill!(jumps, 0.0)
     fill!(ψ, 0.0)   # should be zero outside bubble
@@ -1227,6 +1227,78 @@ function init_AMGCache(A; pin = nothing)
     return AMGCache(ml, Pl, 0, -100, pin, keep, false)
 end
 
+"""
+Matrices, AMG hierarchy and work arrays for the matrix-based pressure solve of `rk3step_SH_mat!`.
+`centroid0` is the window anchor, `abstol` and `reltol` the tolerances of the
+CG solve (it stops at `max(reltol * |rhs|, abstol)`).
+"""
+function poisson_scratch_mat(setup, ρ_eff, centroid0; abstol = 1e-12, reltol = 1e-8)
+    (; Np) = setup
+    # BLAS.set_num_threads(6)
+    P = NS.pad_scalarfield_mat(setup); Bp = NS.bc_p_mat(setup)
+    Bu = NS.bc_u_mat(setup)
+    G = NS.pressuregradient_mat(setup)
+    M = NS.divergence_mat(setup)
+    Ω = NS.volume_mat(setup)
+    Left = P' * Ω * M 
+    Right = Bu * G * Bp * P
+    Lp = Left * Diagonal(vec(1 ./ ρ_eff)) * Right
+
+    # T = eltype(Lp)
+    # e = fill(T(1), prod(Np))
+    T = eltype(Lp)
+    Lp = @. (Lp + Lp') / 2  # symmetrize to remove floating-point asymmetry
+    # Get symbolic sparsity pattern for preconditioner (-Lp is PSD → cholesky):
+    # Fac = cholesky(Symmetric(-Lp); shift = sqrt(eps(T)) * maximum(diag(-Lp)))
+    # BLAS.set_num_threads
+
+    # All-Neumann pressure (no PressureBC) => Lp has the constants as nullspace. Fix the gauge by
+    # pinning one pressure DOF: p[pin] = 0. Interior pressure is ordered as vec(p[Ip]) (column-major
+    # over Np), so the linear index of the geometric center cell is LinearIndices(Np)[cld.(Np, 2)...].
+    # (Note: cld(N, 2) would be the middle *linear* index, i.e. a cell on the domain edge.)
+    # Since only ∇p enters the velocity projection, the pin location does not change the flow.
+    # isdefinite = any(bc -> bc[1] isa NS.PressureBC || bc[2] isa NS.PressureBC, setup.boundary_conditions.u)
+    @assert prod(Np) == size(Lp, 1)
+    # pressure_pin = isdefinite ? nothing : LinearIndices(Tuple(Np))[cld.(Tuple(Np), 2)...]
+    pressure_pin = nothing
+    # AMG hierarchy for the reduced SPD matrix -Lp[keep, keep] (keep = all DOFs except the pin).
+    cache = init_AMGCache(Symmetric(sparse(-Lp)); pin = pressure_pin)
+    # Precomputed row/column slices so the solver can assemble the reduced matrix
+    # LeftReduced * Rinv * RightReduced == Lp[keep, keep] directly at each solve (ρ_eff changes),
+    # plus the pinned row/column, used only for the pinned-equation residual check.
+    LeftReduced = pressure_pin === nothing ? nothing : Left[cache.keep, :]
+    RightReduced = pressure_pin === nothing ? nothing : Right[:, cache.keep]
+    LeftPin = pressure_pin === nothing ? nothing : Left[pressure_pin:pressure_pin, :]
+    RightPin = pressure_pin === nothing ? nothing : Right[:, pressure_pin:pressure_pin]
+
+    println("Factorization factored symbolically")
+
+    return (;
+        Left, 
+        Right,
+        LeftReduced,
+        RightReduced,
+        LeftPin,
+        RightPin,
+        Bu,
+        cache,
+        gp = similar(ρ_eff),
+        flux = similar(ρ_eff),
+        centroid0,
+        abstol,
+        reltol,
+        # rhs = similar(p),
+        # div_jump = similar(p),
+        # jump_flux = similar(ρ_eff),
+        # flux = similar(ρ_eff),
+        # q = similar(p),
+        # Lq = similar(p),
+        # xv = vec(similar(p)),
+        # bv = vec(similar(p)),
+        divbuf = NS.scalarfield(setup)
+    )
+end
+
 function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart=false, t0=0.0, itime0=0, velocity_interpolation=:cubic)
     velocity_map = if velocity_interpolation === :cubic
         map_velocity_cubic
@@ -1314,67 +1386,7 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     compute_fractions_SH!(fractions, sdf, Bub, Precomp_SH, setup)
     potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
 
-    # BLAS.set_num_threads(6)
-    P = NS.pad_scalarfield_mat(setup); Bp = NS.bc_p_mat(setup)
-    Bu = NS.bc_u_mat(setup)
-    G = NS.pressuregradient_mat(setup)
-    M = NS.divergence_mat(setup)
-    Ω = NS.volume_mat(setup)
-    Left = P' * Ω * M 
-    Right = Bu * G * Bp * P
-    Lp = Left * Diagonal(vec(1 ./ ρ_eff)) * Right
-
-    # T = eltype(Lp)
-    # e = fill(T(1), prod(Np))
-    T = eltype(Lp)
-    Lp = @. (Lp + Lp') / 2  # symmetrize to remove floating-point asymmetry
-    # Get symbolic sparsity pattern for preconditioner (-Lp is PSD → cholesky):
-    # Fac = cholesky(Symmetric(-Lp); shift = sqrt(eps(T)) * maximum(diag(-Lp)))
-    # BLAS.set_num_threads
-
-    # All-Neumann pressure (no PressureBC) => Lp has the constants as nullspace. Fix the gauge by
-    # pinning one pressure DOF: p[pin] = 0. Interior pressure is ordered as vec(p[Ip]) (column-major
-    # over Np), so the linear index of the geometric center cell is LinearIndices(Np)[cld.(Np, 2)...].
-    # (Note: cld(N, 2) would be the middle *linear* index, i.e. a cell on the domain edge.)
-    # Since only ∇p enters the velocity projection, the pin location does not change the flow.
-    # isdefinite = any(bc -> bc[1] isa NS.PressureBC || bc[2] isa NS.PressureBC, setup.boundary_conditions.u)
-    @assert prod(Np) == size(Lp, 1)
-    # pressure_pin = isdefinite ? nothing : LinearIndices(Tuple(Np))[cld.(Tuple(Np), 2)...]
-    pressure_pin = nothing
-    # AMG hierarchy for the reduced SPD matrix -Lp[keep, keep] (keep = all DOFs except the pin).
-    cache = init_AMGCache(Symmetric(sparse(-Lp)); pin = pressure_pin)
-    # Precomputed row/column slices so the solver can assemble the reduced matrix
-    # LeftReduced * Rinv * RightReduced == Lp[keep, keep] directly at each solve (ρ_eff changes),
-    # plus the pinned row/column, used only for the pinned-equation residual check.
-    LeftReduced = pressure_pin === nothing ? nothing : Left[cache.keep, :]
-    RightReduced = pressure_pin === nothing ? nothing : Right[:, cache.keep]
-    LeftPin = pressure_pin === nothing ? nothing : Left[pressure_pin:pressure_pin, :]
-    RightPin = pressure_pin === nothing ? nothing : Right[:, pressure_pin:pressure_pin]
-
-    println("Factorization factored symbolically")
-
-    scr = (;
-        Left, 
-        Right,
-        LeftReduced,
-        RightReduced,
-        LeftPin,
-        RightPin,
-        Bu,
-        cache,
-        gp = similar(u),
-        flux = similar(u),
-        centroid0 = [L/2, L/2, 2*L/3],
-        # rhs = similar(p),
-        # div_jump = similar(p),
-        # jump_flux = similar(u),
-        # flux = similar(u),
-        # q = similar(p),
-        # Lq = similar(p),
-        # xv = vec(similar(p)),
-        # bv = vec(similar(p)),
-        divbuf = similar(p)
-    )
+    scr = poisson_scratch_mat(setup, ρ_eff, [L/2, L/2, 2*L/3])
 
     xbub, ybub, zbub = get_bubble(Bub, Precomp_SH)
 

@@ -43,7 +43,7 @@ Get spherical design cubature point set of cardinality 'npoints', where 'npoints
 Return the points in spherical coordinates (r, ϕ, θ).
 """
 function get_points_spc(npoints)
-    points = readdlm("src/cub/sd$(npoints).txt")
+    points = readdlm(joinpath(@__DIR__, "cub", "sd$(npoints).txt"))
     x, y, z = points[:,1], points[:,2], points[:,3]
     return cart2spc(x, y, z)
 end

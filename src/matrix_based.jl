@@ -153,8 +153,8 @@ function psolver_direct_matrix_variable_ρ(setup, Rinv, scr) # ; kwargs...
             Ared,
             bred;
             Pl = cache.Pl,
-            abstol = T(1e-12),
-            reltol = T(1e-8),
+            abstol = T(scr.abstol),
+            reltol = T(scr.reltol),
             maxiter = 1000,
             log = true,
         )
@@ -253,7 +253,7 @@ Wray's low-storage RK3 method is used, which only relies on two
 temporary registers `F` and `U0` (same size as `U`).
 In addition, we need a pressure register `p` and a surface tension register `tension`.
 """
-function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, velocity_map=map_velocity_cubic)
+function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, velocity_map=map_velocity_cubic, params=getparams())
     # RK coefficients
     a = 8 / 15, 5 / 12, 3 / 4
     b = 1 / 4, 0.0
@@ -278,18 +278,18 @@ function rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp
         # Apply right-hand side function to current state U, put in F
         compute_fractions_SH!(fractions, sdf, Bub, Precomp_SH, setup) # Current phase fractions
 
-        potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup)
+        potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup; params)
 
         fill!(F.u, 0) # Initialize with 0
         # NS.convectiondiffusion!(F.u, U.u, setup, viscosity) # This adds to existing force
-        convectiondiffusion_nonconstant_SH!(F.u, U.u, sdf, ρ_eff, setup) # This adds to existing force
+        convectiondiffusion_nonconstant_SH!(F.u, U.u, sdf, ρ_eff, setup; params) # This adds to existing force
         # NS.applypressure!(F.u, p, setup) # already inside `project!`
         # tension = surface_tension(Precomp_SH, Dynamic_SH, Bub.σ)
         # println(tension[1, 1:end])
 
         # jumps, ρ_eff = p_jump_mat(F.u, sdf, Bub, Precomp_SH, setup)
         # map_surface_tension!(F.u, setup, tension, Dynamic_SH.r, Precomp_SH.ϕ, Precomp_SH.θ, Bub, fractions)
-        applygravity!(F.u)
+        applygravity!(F.u; params)
         # apply_effective_gravity!(F.u, ρ_eff, setup)
         xcub, ycub, zcub = spc2cart(Dynamic_SH.r, Precomp_SH.ϕ, Precomp_SH.θ)
         xcub .= xcub .+ Bub.centr[1]
