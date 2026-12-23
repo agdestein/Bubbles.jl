@@ -6,6 +6,9 @@ include("src/time_stepping.jl")
 include("src/multigrid.jl"); include("src/SH_point.jl"); include("src/spline_gpu.jl")
 include("src/rk3_gpu.jl"); include("src/restart.jl")
 
+# The bubble update uses small matrix products: more BLAS threads than Julia threads only waste cores.
+BLAS.set_num_threads(Threads.nthreads())
+
 defaults = Dict(
     "n" => "96",          # cells across the box (any number; even numbers coarsen best)
     "width" => "10",      # box width and height in bubble radii

@@ -16,11 +16,22 @@ Current work: make the flow solver fast on GPUs without changing the numerical m
 | `src/time_stepping.jl` | Distance function, densities and jumps, convection-diffusion, drivers |
 | `src/matrix_based.jl` | CPU reference step `rk3step_SH_mat!` (AMG + CG). **Keep intact: it is the reference** |
 | `src/multigrid.jl` | New pressure solver: matrix-free CG + geometric multigrid, CPU and GPU |
+| `src/SH_point.jl`, `src/spline_gpu.jl` | Harmonics, curvature and velocity interpolation inside GPU kernels |
+| `src/rk3_gpu.jl` | GPU time step `rk3step_SH_gpu!` and production loop `solveandplot_gpu` |
+| `src/restart.jl` | Restart from the output files |
+| `main_gpu.jl` | **Production driver on a GPU** (settings as arguments; same command again = restart) |
 | `src/Bubbles.jl`, `main.jl` | Old 2D front tracking, not used by FRESH |
-| `main_SH.jl` | Production driver |
-| `tests/` | `cases.jl` (small cases), `make_reference.jl`, `benchmark_cpu.jl`, `reference/` |
+| `main_SH.jl` | Driver of the CPU reference |
+| `tests/` | `runtests.jl` (all checks), `cases.jl` (small cases), `run_long.jl` (full-length cases), `benchmark.jl` (GPU), `benchmark_cpu.jl`, `make_reference.jl`, `reference/` |
 
 Outside this repository: `../reference/` (NS.jl v5 source, MSc thesis of Maurik, PhD thesis of Ivo), `../../ft3d-dev` (FT3D, the front-tracking predecessor; `validation/reference` has single-bubble results).
+
+## Commands
+
+    export PATH=$HOME/.juliaup/bin:$PATH
+    julia -t 8 --project tests/runtests.jl            # every check after a change (about 2 minutes)
+    julia -t 8 --project tests/benchmark.jl 96        # time per part of a step
+    julia -t 2 --project main_gpu.jl n=96 out=output/test tend=1e-3
 
 ## Rules
 

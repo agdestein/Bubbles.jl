@@ -328,6 +328,7 @@ function solveandplot_gpu(u, Bub, setup, Precomp_SH;
                 ms = 1e3 * (time() - start) / (itime - itime0)
                 vol = volume((; r = Precomp_SH.Y * Bub.c)) / (4 / 3 * π * Bub.R^3) - 1
                 @info "step $itime / $nstep" t vcom volume_change = vol iterations = scr.iters ms_per_step = round(ms; digits = 1)
+                flush(stderr)
             end
         end
         stop = time() - start > walltime

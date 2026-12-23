@@ -1,5 +1,71 @@
 # Log (newest on top)
 
+## 2026-12-24, phase 5: how large can the time step be?
+
+Small rising bubble (24x24x48, thesis 4.4, dt = 4e-6, 0.08 s) and Lamb drop (40^3, dt = 1e-3, 10 time units), GPU, larger dt (`tests/run_long.jl <case> <steps> <factor>`):
+
+| Factor on dt | Rising bubble | Lamb drop |
+|---|---|---|
+| 1 | peak 0.2558 m/s, mean 0.2520 m/s (0.03-0.08 s) | error 0.0559 % of R |
+| 2, 3 | 3x: same | 2x: same |
+| 5, 6 | 6x: same (mean 0.2524) | 5x: same (0.0559 %) |
+| 10 | same (0.2517) | **unstable** |
+| 15, 20, 30 | same (0.2520, 0.2531, 0.2513) | 20x, 40x unstable |
+
+- Up to 0.03 s all rise velocities agree within 0.0005 m/s. Later, small shape oscillations drift apart (up to 0.0036 m/s, no trend with dt). One run per step size, so this scatter is not quantified further.
+- The thesis limit (4.37, density of the lighter phase only) is far too strict for the rising bubble: 30x the thesis step = 1.2e-4 s is just below sqrt((rho_l + rho_g) dx^3 / 2 pi sigma) = 1.4e-4 s.
+- That formula is **not** the only limit: for the Lamb drop it gives 0.04, but 0.01 fails. Probably the explicit viscous term on faces between a viscous and a light phase (mu of one phase over rho of the other), which scales with dx^2. Not proven.
+- Finer grids are not tested at the limit. Suggested for a rising bubble in water: dt = 0.25 sqrt((rho_l + rho_g) dx^3 / (2 pi sigma)), i.e. 1.2e-5 s at dx = 1e-4 m, 1.6e-5 s at R/dx = 10 for R = 1.25 mm. **Ivo decides.**
+
+## 2026-12-24, phase 4: full step on the GPU
+
+`rk3step_SH_gpu!` = `rk3step_SH_mat!` with the flow fields on the device. After 100 steps, pressure tolerance 1e-12, against the CPU reference: velocity within 2.5e-10 relative, coefficients and centroid within 2e-12 R (`tests/test_step.jl`). With the production tolerance (1e-8): 1.1e-7 and 1e-11.
+
+Time per step, rising bubble in a box of 8R, RTX 5080, 8 Julia threads:
+
+| Grid | CPU (24 threads) [ms] | GPU [ms] | Speed-up |
+|---|---|---|---|
+| 40^3 | 304 | 13.8 | 22 |
+| 80^3 | 2904 | 19.3 | 150 |
+| 96^3 | - | 20.7 | |
+| 128^3 | - | 37.6 | |
+| 192^3 | - | 117 (2.6 GB) | |
+
+Measured in the first steps after rest, where the pressure needs 3-4 iterations; a developed flow needs up to ~11 (thesis case: 17.5 ms/step over 20,000 steps on 24x24x48). The CPU timing is also from the first steps.
+
+What mattered:
+- Loops over linear indices (`AK.foreachindex` + `CartesianIndices(f)[i]`) are slow on the GPU: projection 7 ms against 0.15 ms per stage as a cell-wise kernel (96^3).
+- One kernel with a rare expensive branch is slow everywhere: the bisection on cut faces now runs only in a box around the bubble.
+- The bubble update on the CPU (1.8 ms) runs at the same time as the pressure solve. On small grids it is what remains.
+
+Full-length runs, production tolerance, against the thesis (`tests/run_long.jl`):
+
+| Case | Here | Thesis | Wall time |
+|---|---|---|---|
+| Static bubble, R/dx = 5 | mu u/sigma = 2.2e-11 | read from fig. 4.3 only | 21 s |
+| Lamb drop | largest error 0.056 % of R | "0.06 %" | 2 min |
+| Rising bubble | plateau 0.25 m/s, aspect ratio 1.42, volume +4.6 % | 0.25 m/s, about 1.4, +4 % | 6 min |
+
+**Lamb error:** 0.056 % is relative to R; relative to the initial amplitude it is 2.2 %. The thesis compares its 0.06 % with the 3 % amplitude error of Dijkhuizen: check that both use the same measure.
+
+## 2026-12-24, phase 3: kernels
+
+All kernels equal the CPU functions to round-off (< 2e-14; `tests/test_kernels.jl`).
+
+Found in the existing code, **not changed** (the CPU code is the reference):
+- *Curvature at the south pole* (`surface_curvature`, single point): the limit is only taken for phi = 0; at phi = pi exactly the curvature is 1-18 % off (`tests/test_SH_point.jl`). It concerns one face, and only while the vertical axis through the centroid runs exactly through cell centres (centred bubble, odd number of cells such as 75^3). `SH_point.jl` has no special points.
+- *Cell-centred velocity in the VTK files* (`write_vtk_snapshot!`): averages u[i] and u[i+1], but u[i] sits on the right face of cell i, so u[i-1] and u[i] are needed. The centred output is shifted by one cell; staggered output and restart are not affected.
+- *Logged centroid velocity* contains the window shift as a spike (corrected in `solveandplot_gpu`).
+
+## 2026-12-24, phase 2: pressure solver
+
+`src/multigrid.jl`: CG + geometric multigrid V(2,2), matrix-free. 6-9 iterations to 1e-8, 9-14 to 1e-12, equal on CPU and GPU; Float32 in the preconditioner costs no iterations. Checked against the assembled matrix, including an odd grid and an oblate bubble with lmax = 14 (`tests/test_multigrid.jl`). At 96^3: 4.4 ms from a zero guess, against ~1 s for the CPU solver.
+Only walls and symmetry planes are implemented (no periodic or outlet boundaries).
+
+## 2026-12-24, NS.jl v5
+
+Bubbles.jl now uses NS.jl 5.0.0; results equal v4 to round-off. `IterativeSolvers` became a direct dependency and `sparseadapt` (a no-op on the CPU) was removed.
+
 ## 2026-12-23, phase 0: baseline
 
 Environment: Julia 1.12.7, NS.jl 4.0.0, CUDA.jl 5.11.3 (`Manifest.toml` committed; it was in `.gitignore`).

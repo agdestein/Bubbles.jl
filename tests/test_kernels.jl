@@ -22,7 +22,7 @@ cases = [case_lamb(), case_rise(),
         fg = zero(ug); convectiondiffusion_nonconstant_SH!(fg, ug, adapt(backend, s.sdf), adapt(backend, s.ρ_eff), g.setup; params); applygravity!(fg; params)
         e_f = rel(fg, f)
         # kernels of the GPU step for the same terms (interior velocity unknowns)
-        inner(q) = [Array(q)[I, d] for d in 1:3 for I in setup.Iu[d]]
+        inner(q) = (h = Array(q); [h[I, d] for d in 1:3 for I in setup.Iu[d]])
         fk = zero(ug); explicit_terms!(fk, ug, adapt(backend, s.sdf), adapt(backend, s.ρ_eff), g.setup, g.scr; params)
         e_k = rel(inner(fk), inner(f))
         ρg, jg = adapt(backend, s.ρ_eff), adapt(backend, s.jumps)

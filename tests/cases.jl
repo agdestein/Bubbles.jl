@@ -3,6 +3,8 @@
 include(joinpath(@__DIR__, "..", "src", "time_stepping.jl"))
 using Logging, DelimitedFiles
 
+BLAS.set_num_threads(min(8, BLAS.get_num_threads()))
+
 const REFDIR = joinpath(@__DIR__, "reference")
 
 "Spurious currents, thesis 4.3.1, R/Δx = 5."
