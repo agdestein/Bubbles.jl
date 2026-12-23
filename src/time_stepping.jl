@@ -474,7 +474,7 @@ function poisson_flux_var_ρ!(flux, p, ρ_eff, jumps, setup; usejump::Bool)
         I in Iu[dim] || return nothing
 
         ∇p = (p[right(I, dim)] - p[I]) / Δu[dim][II.I[dim]]
-        jump = usejump ? jumps[II] : zero(T)
+        jump = usejump ? jumps[II] : zero(eltype(p))
         flux[II] = (∇p - jump) / ρ_eff[II]
         return nothing
     end
