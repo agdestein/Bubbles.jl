@@ -1,6 +1,6 @@
 # Multigrid pressure solver against the matrix of the CPU reference, on CPU and (if present) GPU.
 # julia -t 8 --project tests/test_multigrid.jl
-include("cases.jl"); include("../src/multigrid.jl")
+include("cases.jl")
 using Random, Test
 
 backends = Any[NS.KernelAbstractions.CPU()]

@@ -1,5 +1,5 @@
 # Pressure solver on the GPU: julia -t 8 --project tests/benchmark_poisson.jl [n ...]
-include("cases.jl"); include("../src/multigrid.jl")
+include("cases.jl")
 CUDA.allowscalar(false)
 println(CUDA.name(CUDA.device()))
 backend = CUDABackend()

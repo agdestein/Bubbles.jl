@@ -107,3 +107,29 @@ function compare_states(a, b, R)
     du = maximum(abs, (a.u.-b.u)[2:end-1, 2:end-1, 2:end-1, :])
     return (; u = du / umax, c = maximum(abs, a.c .- b.c) / R, centr = maximum(abs, a.centr .- b.centr) / R, umax)
 end
+
+# Multigrid step on any backend (rk3step_SH_gpu!) ##########################################
+include(joinpath(@__DIR__, "..", "src", "multigrid.jl"))
+include(joinpath(@__DIR__, "..", "src", "SH_point.jl"))
+include(joinpath(@__DIR__, "..", "src", "spline_gpu.jl"))
+include(joinpath(@__DIR__, "..", "src", "rk3_gpu.jl"))
+
+function gpu_init(case; backend = CUDABackend(), state = nothing, kwargs...)
+    setup = case_setup(case; backend)
+    Bub, Precomp_SH = case_bubble(case)
+    u = NS.vectorfield(setup)
+    if state !== nothing
+        copyto!(u, state.u); Bub.c .= state.c; Bub.centr .= state.centr
+    end
+    U = (; u, Bub.c, Bub.centr)
+    U0 = (; u = copy(u), c = copy(Bub.c), centr = copy(Bub.centr)); F = deepcopy(U0)
+    p, sdf = NS.scalarfield(setup), NS.scalarfield(setup)
+    ρ_eff = similar(u); jumps = similar(u)
+    scr = gpu_scratch(setup, Bub, Precomp_SH, copy(case.centr); kwargs...)
+    return (; case, setup, Bub, Precomp_SH, U, U0, F, p, sdf, ρ_eff, jumps, scr)
+end
+
+function gpu_step!(s, t)
+    (; case, setup, Bub, Precomp_SH, U, U0, F, p, sdf, ρ_eff, jumps, scr) = s
+    rk3step_SH_gpu!(F, U0, U, t, case.dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, scr, case.params)
+end
