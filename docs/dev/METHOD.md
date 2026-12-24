@@ -92,3 +92,13 @@ On fine grids (F.4) decides and scales with ∆x². It is also severe for viscou
 - **Curvature at the south pole** (`potential_and_var_ρ!`, CPU). The limits of the curvature terms existed for φ = 0 only; at φ = π exactly κ was 1-18 % wrong. It is now the curvature of the shape mirrored in z at φ = 0. The GPU code was never affected.
 - **Cell-centered velocity in VTK files** was the average over the wrong face pair, i.e. shifted by one cell.
 - **Logged centroid velocity** of the CPU driver had a spike at every window shift.
+
+## 5. Limits of the method
+
+**4 mm bubble (height/width about 0.33).** With ℓmax ≥ 20 or R/∆x = 15 the corrected method becomes unstable after 0.03-0.07 s; with ℓmax 10 and 14 at R/∆x = 10 it completes, but needs 12-15 % volume correction. Halving ∆t does not help, so it is not a time step limit.
+
+Likely cause: the surface moves with the velocity projected on the harmonics. Normal liquid velocity outside the span of the harmonics passes through the surface without any reaction. Its rms is 2-8 % of the rise velocity at 2 mm and 20-37 % at 4 mm. Before a failure, noise at the scale of the grid grows in all high harmonics. The thesis method is stable in these runs, probably because its excess coupling with the gas damps the noise, but its shape is wrong. FT3D smooths its mesh every 10 steps; nothing here plays that role.
+
+**2 mm bubble.** Stable for ℓmax 10-20 and R/∆x = 10-15, but not grid-converged: at R/∆x = 15 the rise velocity is 2 % higher and E 7 % lower than at 10.
+
+**Viscosity** is explicit here and implicit in FT3D: see (F.4).

@@ -4,7 +4,9 @@ Active runs on top. Machine: tue053134 (Threadripper PRO 7965WX, RTX 5080) unles
 
 ## Active
 
-None.
+| Date | What | Where | Remark |
+|---|---|---|---|
+| 2026-12-24 | FT3D, 2 mm on 150^3, 20 ranks (cores 0-19), about 4 s/step, dt 1e-5, 20000 steps | `output/ft3d/i200_n150`: `OMP_NUM_THREADS=1 mpirun -np 20 --bind-to core ../GLS3D-03779a0 --infile case.json` | 0.05 s (5000 steps) already answers the question. Stop: SIGTERM to mpirun; continue: add `--restart case/ft3/<newest F*.vtkhdf>`. Then `docs/report/reduce_ft3d.py` |
 
 A stopped run of `main_gpu.jl` continues with the same command (from the last VTK snapshot). `output/` is not in git.
 
@@ -22,3 +24,6 @@ A stopped run of `main_gpu.jl` continues with the same command (from the last VT
 | 2026-12-24 | `fixes`: 2 mm and 4 mm bubble, 100^3, 0.2 s | `julia -t 2 --project main_gpu.jl width=10 height=10 zc=0.666667 sigma=0.073 n=100 lmax=10 vtk_every=5000 log_every=20 tend=0.2 R=<1e-3,2e-3> out=output/<i200,i400>_fixed` | dbb80bc | LOG.md |
 | 2026-12-24 | `fixes`: 2 mm, R/dx = 16, 0.04 s | `main_gpu.jl n=128 width=8 height=8 zc=0.6 R=1e-3 sigma=0.073 lmax=10 tend=0.04 log_every=20 out=output/i200_fixed_r16` | dbb80bc | LOG.md |
 | 2026-12-24 | `fixes`: thesis cases | `tests/run_long.jl lamb 10000 1 lamb_fixed`, `static 360 1 static_fixed`, `rise 20000 2.5 rise_fixed` | dbb80bc | LOG.md |
+| 2026-12-24 | `fixes`: 2 mm and 4 mm with more harmonics or 150^3 | as the row 'fixes: 2 mm and 4 mm', with `lmax=<14,20,28>` or `n=150`; `out=output/<i200,i400>_n<n>_l<lmax>` | 34632e7 | LOG.md; three 4 mm runs unstable |
+| 2026-12-24 | Thesis method, 4 mm: 100^3 lmax 10 (0.2 s) and 20, 150^3 lmax 10 (0.08 s) | same with `method=original`; `output/i400_thesis`, `_l20`, `_n150` | 34632e7 | LOG.md |
+| 2026-12-24 | FT3D, 4 mm on 150^3, to 0.035 s | `output/ft3d/i400_n150` | FT3D 03779a0 | LOG.md; stopped on purpose |

@@ -26,5 +26,6 @@ The table above is for the thesis method (branch `gpu`, or `method=original`). B
 |---|---|
 | `tests/test_fixes.jl` | pass: extension exact for a linear field, liquid convection independent of gas velocity, volume, restart, time step, south pole, VTK |
 | FT3D `i200` (2 mm) | uz 0.331 (0.331), E 0.514 (0.537) at 0.2 s |
-| FT3D `i400` (4 mm) | mean uz 0.269 (0.286), E 0.312 (0.316) at 0.2 s; 15 % volume corrected |
+| FT3D `i400` (4 mm) | mean uz 0.269 (0.286), E 0.312 (0.316) at 0.2 s; 15 % volume corrected. **Fails** with lmax >= 20 or 150^3 (unstable) |
+| 2 mm, lmax 14 / 20 / 150^3 | mean uz 0.332 / 0.328 / 0.338 (0.331), E 0.508 / 0.528 / 0.481 (0.537): stable, not grid-converged |
 | `lamb`, `static`, `rise` full length | 0.057 % of R; 3.4e-11; 0.259 m/s and aspect ratio 1.79 |

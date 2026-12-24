@@ -15,7 +15,7 @@ The flow solver runs on GPUs; this branch (`fixes`) also corrects the method.
 |---|---|---|
 | `main`, `origin/validation` | Code of Maurik and Syver (CPU); `validation` (486bf5b) is the version behind the thesis | Origin, not changed |
 | `gpu` | **Same numerical method**, about 150x faster (80^3): GPU step, multigrid pressure solver, restart, tests against the CPU code | Reproducing thesis results |
-| `fixes` (from `gpu`) | **Changed method**: liquid velocity across the interface, volume rescaling, time step from the thesis limits; errors in curvature, VTK and log corrected. Described in `docs/dev/METHOD.md` | **Production and further work** |
+| `fixes` (from `gpu`) | **Changed method**: liquid velocity across the interface, volume rescaling, time step from the thesis limits; errors in curvature, VTK and log corrected. Described in `docs/dev/METHOD.md` | **Further work; production for about 2 mm only** (4 mm is unstable: METHOD.md, 5) |
 
 On `fixes`, `method=original` still gives the thesis method. All branches except the first row are local, not pushed.
 
@@ -33,6 +33,7 @@ On `fixes`, `method=original` still gives the thesis method. All branches except
 | `src/time_step_limits.jl` | Limits on the time step (METHOD.md, 3) |
 | `src/restart.jl` | Restart from the output files |
 | `main_gpu.jl` | **Production driver on a GPU** (settings as arguments; same command again = restart) |
+| `docs/report/` | Data, scripts and figures of the report for collaborators (https://claude.ai/artifact/93DFTfUP1vpiAuhbDdVvwr) |
 | `src/Bubbles.jl`, `main.jl` | Old 2D front tracking, not used by FRESH |
 | `main_SH.jl` | Driver of the CPU reference |
 | `tests/` | `runtests.jl` (all checks), `cases.jl` (small cases), `run_long.jl` (full-length cases), `test_fixes.jl` (changes of this branch), `benchmark.jl` (GPU), `benchmark_cpu.jl`, `make_reference.jl`, `reference/` |

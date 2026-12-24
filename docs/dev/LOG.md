@@ -2,12 +2,34 @@
 
 ## Status and next steps (2026-12-24, branch `fixes`)
 
-The rounder shape than FT3D is explained and corrected (METHOD.md, 1). `fixes` is the version for production; `gpu` keeps the thesis method.
+The rounder shape than FT3D is explained and corrected (METHOD.md, 1). Report for collaborators (methods, graphs): https://claude.ai/artifact/93DFTfUP1vpiAuhbDdVvwr; data and scripts in `docs/report/`.
+**Valid range of `fixes`: 2 mm bubbles. Do not use it for 4 mm (METHOD.md, 5).** `gpu` keeps the thesis method.
 Open:
+- **Decision for Ivo:** remedy for strongly flattened bubbles: filter on the shape (proposed first), pressure that opposes the unresolved normal velocity, implicit viscosity. None is tested.
+- 2 mm is not grid-converged (150^3: uz +2 %, E 7 % lower than on 100^3). FT3D on 150^3 is running (RUNS.md), to see whether it changes too.
+- FT3D has implicit viscosity, FRESH explicit: next step for fine grids and viscous liquids (F.4).
 - A30, L4 and A5000: untested (`hpc/README.md`).
-- 4 mm bubble: rises 6 % slower than FT3D, and the rescaling had to add 15 % of the volume over 0.2 s (2 mm: 0.5 %). Not investigated; try lmax 14 and R/dx = 15 first.
-- Fine grids and viscous liquids: the viscous limit on cut faces (F.4) makes the step small. Implicit viscosity would remove it.
 - Compare with experiments in a wide box (Ellingsen and Risso; Duineveld 1995 for 2 mm).
+
+## 2026-12-24, branch `fixes`: more harmonics and finer grid
+
+Means over 0.14-0.2 s (`docs/report/reduce.py`):
+
+| Run | uz | E | volume added |
+|---|---|---|---|
+| 2 mm FT3D 100^3 | 0.3311 | 0.537 | |
+| 2 mm 100^3 lmax 10 / 14 / 20 | 0.3310 / 0.3323 / 0.3275 | 0.516 / 0.508 / 0.528 | 0.5 / 0.3 / -2.4 % |
+| 2 mm 150^3 lmax 10 | 0.3383 | 0.481 | 4.5 % |
+| 4 mm FT3D 100^3 | 0.2861 | 0.328 | |
+| 4 mm 100^3 lmax 10 / 14 | 0.2687 / 0.2690 | 0.335 / 0.313 | 15.5 / 12.2 % |
+| 4 mm 100^3 lmax 20 / 28; 150^3 lmax 10 | unstable at 0.067 / 0.034; 0.071 s | | |
+| 4 mm thesis method 100^3 lmax 10 | 0.2768 | 0.575 | sideways up to 0.09 m/s |
+
+- Thesis method, 4 mm, lmax 20 (100^3) and 150^3: stable to 0.08 s (end of the run), but E 0.390 and 0.526 (FT3D 0.344).
+- Rejected as remedy: more harmonics, dt / 2, constant extrapolation (convection and wet faces, separately and together; lmax 28). Rejected as cause of the volume loss: (F.3).
+- Volume loss, 4 mm: the spline velocity is not divergence-free (-50 to -60 %/s) and the projection on the harmonics adds -25 to -55 %/s. That equals about 0.7 mm/s of surface velocity, so it is not the likely cause of the low rise velocity.
+- Liquid velocity through the surface that the harmonics cannot follow (rms / rise velocity): 2 mm 0.02-0.08, 4 mm 0.20-0.37 (peaks up to 2.9).
+- FT3D 4 mm on 150^3: within about 1 % of 100^3 up to 0.03 s (stopped at 0.035 s).
 
 ## 2026-12-24, branch `fixes`: why the bubble was too round
 
