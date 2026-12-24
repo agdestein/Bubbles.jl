@@ -6,7 +6,7 @@ Active runs on top. Machine: tue053134 (Threadripper PRO 7965WX, RTX 5080) unles
 
 | Date | What | Where | Remark |
 |---|---|---|---|
-| 2026-12-24 | FT3D, 2 mm on 150^3, 20 ranks (cores 0-19), about 4 s/step, dt 1e-5, 20000 steps | `output/ft3d/i200_n150`: `OMP_NUM_THREADS=1 mpirun -np 20 --bind-to core ../GLS3D-03779a0 --infile case.json` | 0.05 s (5000 steps) already answers the question. Stop: SIGTERM to mpirun; continue: add `--restart case/ft3/<newest F*.vtkhdf>`. Then `docs/report/reduce_ft3d.py` |
+| 2026-12-24 | FT3D, 2 mm on 150^3, 20 ranks (cores 0-19), about 4 s/step, dt 1e-5, 20000 steps | `output/ft3d/i200_n150`: `OMP_NUM_THREADS=1 mpirun -np 20 --bind-to core ../GLS3D-03779a0 --infile case.json` | Passed 0.05 s at 20:59 (LOG.md); continues to 0.2 s for the final shape, ready about midday 25 Dec (estimate). Stop: SIGTERM to mpirun; continue: add `--restart case/ft3/<newest F*.vtkhdf>`. Then `docs/report/reduce_ft3d.py` |
 
 A stopped run of `main_gpu.jl` continues with the same command (from the last VTK snapshot). `output/` is not in git.
 
