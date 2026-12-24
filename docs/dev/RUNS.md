@@ -19,3 +19,6 @@ A stopped run of `main_gpu.jl` continues with the same command (from the last VT
 | 2026-12-24 | GPU timings | `julia -t 8 --project tests/benchmark.jl` | same | LOG.md, phase 4 |
 | 2026-12-24 | 2 mm bubble, 100^3, lmax 6 and 10, 0.2 s | `julia -t 2 --project main_gpu.jl n=100 width=10 height=10 zc=0.666667 R=1e-3 sigma=0.073 dt=1e-5 tend=0.2 vtk_every=5000 log_every=20 lmax=<l> out=output/i200_l<l>` | 60a08d7 | LOG.md, phase 6; `output/i200_l6`, `output/i200_l10` |
 | 2026-12-24 | Same, lmax 10, dt = 2.5e-6, 0.06 s | same with `dt=2.5e-6 tend=0.06 log_every=80 vtk_every=100000` | 60a08d7 | `output/i200_l10_dt25` |
+| 2026-12-24 | `fixes`: 2 mm and 4 mm bubble, 100^3, 0.2 s | `julia -t 2 --project main_gpu.jl width=10 height=10 zc=0.666667 sigma=0.073 n=100 lmax=10 vtk_every=5000 log_every=20 tend=0.2 R=<1e-3,2e-3> out=output/<i200,i400>_fixed` | dbb80bc | LOG.md |
+| 2026-12-24 | `fixes`: 2 mm, R/dx = 16, 0.04 s | `main_gpu.jl n=128 width=8 height=8 zc=0.6 R=1e-3 sigma=0.073 lmax=10 tend=0.04 log_every=20 out=output/i200_fixed_r16` | dbb80bc | LOG.md |
+| 2026-12-24 | `fixes`: thesis cases | `tests/run_long.jl lamb 10000 1 lamb_fixed`, `static 360 1 static_fixed`, `rise 20000 2.5 rise_fixed` | dbb80bc | LOG.md |

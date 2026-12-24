@@ -1,9 +1,49 @@
 # Log (newest on top)
 
-## Status and next steps (2026-12-24)
+## Status and next steps (2026-12-24, branch `fixes`)
 
-Phases 0-6 of PLAN.md are done, except the run on the HPC cards (A30, L4, A5000: untested, see `hpc/README.md`) and the 80^3 run with R = 1.25 mm against the thesis (replaced by the full thesis case and the 100^3 FT3D case). Phase 1 was mostly done directly in the GPU step.
-Open, for Ivo to decide: (1) the time step; (2) the differences with FT3D below, which are properties of the method or its settings, not of the port; (3) the errors found in the CPU code (phase 3).
+The rounder shape than FT3D is explained and corrected (METHOD.md, 1). `fixes` is the version for production; `gpu` keeps the thesis method.
+Open:
+- A30, L4 and A5000: untested (`hpc/README.md`).
+- 4 mm bubble: rises 6 % slower than FT3D, and the rescaling had to add 15 % of the volume over 0.2 s (2 mm: 0.5 %). Not investigated; try lmax 14 and R/dx = 15 first.
+- Fine grids and viscous liquids: the viscous limit on cut faces (F.4) makes the step small. Implicit viscosity would remove it.
+- Compare with experiments in a wide box (Ellingsen and Risso; Duineveld 1995 for 2 mm).
+
+## 2026-12-24, branch `fixes`: why the bubble was too round
+
+One change at a time, 2 mm bubble, box 8R, R/dx = 10, against FT3D (E = 0.678 at 0.03 s, 0.621 at 0.04 s):
+
+| Change | E 0.03 s | E 0.04 s | Conclusion |
+|---|---|---|---|
+| none | 0.717 | 0.678 | |
+| volume rescaling | 0.718 | 0.679 | volume gain is not the cause |
+| RT0 interpolation (volume within 0.2 %) | 0.718 | 0.684 | interpolation is not the cause |
+| dt / 2 | 0.716 | 0.675 | nor the time step |
+| gas viscosity / 10 | 0.699 | 0.649 | the liquid feels the gas far too much |
+| R/dx = 16 | 0.698 | | discretization error, first order |
+| convection with extended liquid velocity | 0.721 | 0.667 | not enough, can be unstable |
+| new liquid faces get the liquid velocity | 0.587 | 0.554 | too much |
+| **both** | **0.686** | **0.627** | independent of gas viscosity |
+
+My earlier suspicion (LOG phase 6: the spline) was wrong for the shape; the spline only explains the volume gain.
+
+Full runs (`main_gpu.jl`, 100^3, lmax 10, dt 1e-5), uz [m/s] and E, FT3D / here:
+
+| t [s] | 2 mm uz | 2 mm E | 4 mm uz | 4 mm E |
+|---|---|---|---|---|
+| 0.02 | 0.237 / 0.236 | 0.772 / 0.775 | 0.198 / 0.201 | 0.602 / 0.607 |
+| 0.04 | 0.300 / 0.298 | 0.621 / 0.624 | 0.245 / 0.243 | 0.417 / 0.408 |
+| 0.08 | 0.327 / 0.326 | 0.548 / 0.531 | 0.277 / 0.268 | 0.344 / 0.308 |
+| 0.12 | 0.331 / 0.330 | 0.539 / 0.516 | 0.281 / 0.277 | 0.321 / 0.355 |
+| 0.20 | 0.331 / 0.331 | 0.537 / 0.514 | 0.288 / 0.262 | 0.316 / 0.312 |
+| mean 0.14-0.2 | 0.331 / 0.331 | | 0.286 / 0.269 | |
+
+- The 4 mm case was not used to develop the change. Sideways velocity: at most about 0.003 (2 mm) and 0.005 m/s (4 mm) at the times compared; was up to 0.05.
+- Grid: R/dx = 16 gives E = 0.672 and 0.605 at 0.03 and 0.04 s, against 0.684 and 0.624 at R/dx = 10 (box 8R and 10R).
+- Thesis cases: static mu u/sigma 3.4e-11 (was 2.2e-11); Lamb error 0.057 % of R (0.056 %); rising bubble 0.259 m/s and aspect ratio 1.79 (0.25 and 1.42; experiment about 0.3 and 2.05).
+- Cost: 25.1 against 24.1 ms/step (96^3).
+- Time step: 1e-5 s at R/dx = 20 for the 2 mm bubble is unstable although the thesis limits allow it; explained by viscosity on cut faces (METHOD.md, 3). The step I suggested in phase 5 lacked this limit.
+- FT3D's 0.1 Pa s cases (`v200`-`v600`) were not run: dt would be 6e-7 s.
 
 ## 2026-12-24, phase 6: 2 mm air bubble at 100^3 against FT3D (`i200`, serial reference)
 

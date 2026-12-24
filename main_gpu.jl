@@ -1,5 +1,5 @@
 # Rising bubble on a GPU. Settings are command-line arguments `name=value`, for example
-#   julia -t 4 --project main_gpu.jl n=96 lmax=6 R=1.25e-3 dt=3e-6 tend=0.2 out=output/rise_96
+#   julia -t 4 --project main_gpu.jl n=96 lmax=10 R=1e-3 tend=0.2 out=output/rise_96
 # Running the same command again continues from the last snapshot in `out`.
 import IncompressibleNavierStokes as N
 include("src/time_stepping.jl")

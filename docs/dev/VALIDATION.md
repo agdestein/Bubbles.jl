@@ -20,3 +20,11 @@ Pass criterion for short runs: u, c and centroid within 1e-6 relative of the ref
 | `rise` full length | 0.25 m/s, aspect ratio 1.42, volume +4.6 % (thesis: 0.25, about 1.4, +4 %) |
 | FT3D `i200`, 100^3 | uz within 3 % (lmax 10), aspect ratio 0.65 against 0.54, volume +7 %: **differs**, see LOG.md phase 6 |
 
+The table above is for the thesis method (branch `gpu`, or `method=original`). Branch `fixes`:
+
+| Check | Result (2026-12-24, RTX 5080) |
+|---|---|
+| `tests/test_fixes.jl` | pass: extension exact for a linear field, liquid convection independent of gas velocity, volume, restart, time step, south pole, VTK |
+| FT3D `i200` (2 mm) | uz 0.331 (0.331), E 0.514 (0.537) at 0.2 s |
+| FT3D `i400` (4 mm) | mean uz 0.269 (0.286), E 0.312 (0.316) at 0.2 s; 15 % volume corrected |
+| `lamb`, `static`, `rise` full length | 0.057 % of R; 3.4e-11; 0.259 m/s and aspect ratio 1.79 |

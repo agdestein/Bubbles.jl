@@ -4,7 +4,7 @@
 
 Once, on a login node (Julia 1.12 from juliaup, or a module):
 
-    git clone <repository> && cd Bubbles.jl && git switch gpu
+    git clone <repository> && cd Bubbles.jl && git switch fixes
     julia --project -e 'using Pkg; Pkg.instantiate()'       # versions from Manifest.toml
 
 Then on a GPU node, first the checks and the timing on that card:
