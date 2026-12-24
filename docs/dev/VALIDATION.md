@@ -11,3 +11,12 @@ Cases are defined in `tests/cases.jl`. References: `tests/reference/<case>_<step
 Pass criterion for short runs: u, c and centroid within 1e-6 relative of the reference. Long runs: rise velocity, shape, volume.
 
 ## Results
+
+| Check | Result (2026-12-24, RTX 5080) |
+|---|---|
+| 100 steps, GPU against CPU, `static`, `lamb`, `rise` | pass: u < 3e-10, c and centroid < 2e-12 (`static`: u is round-off, 5e-13) |
+| Developed flow, 60 steps across a window shift | pass: u 2e-11, c 2e-13 |
+| `lamb` full length | largest error 0.056 % of R (thesis: 0.06 %) |
+| `rise` full length | 0.25 m/s, aspect ratio 1.42, volume +4.6 % (thesis: 0.25, about 1.4, +4 %) |
+| FT3D `i200`, 100^3 | uz within 3 % (lmax 10), aspect ratio 0.65 against 0.54, volume +7 %: **differs**, see LOG.md phase 6 |
+

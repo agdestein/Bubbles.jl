@@ -4,11 +4,9 @@ Active runs on top. Machine: tue053134 (Threadripper PRO 7965WX, RTX 5080) unles
 
 ## Active
 
-| Started | What | Command (in `Bubbles.jl`) | Output |
-|---|---|---|---|
-| 2026-12-24 00:33 | 2 mm air bubble, 100^3, comparison with FT3D `i200`, lmax 6 and 10 | `julia -t 2 --project main_gpu.jl n=100 width=10 height=10 zc=0.666667 R=1e-3 sigma=0.073 dt=1e-5 tend=0.2 vtk_every=5000 log_every=20 lmax=<6,10> out=output/i200_l<6,10>` | `output/i200_l6`, `output/i200_l10`, `.log` |
+None.
 
-A stopped run continues with the same command (from the last VTK snapshot). `output/` is not in git.
+A stopped run of `main_gpu.jl` continues with the same command (from the last VTK snapshot). `output/` is not in git.
 
 ## Finished
 
@@ -19,3 +17,5 @@ A stopped run continues with the same command (from the last VTK snapshot). `out
 | 2026-12-24 | Full validation cases on the GPU | `julia -t 4 --project tests/run_long.jl static 360`, `lamb 10000`, `rise 20000` | after 'Production driver' | LOG.md, phase 4; histories in `output/validation` |
 | 2026-12-24 | Time step study | `tests/run_long.jl lamb 10000 <2,5,10,20,40> lamb_dt<f>`, `rise 20000 <3,6,10,15,20,30> rise_dt<f>` | same | LOG.md, phase 5 |
 | 2026-12-24 | GPU timings | `julia -t 8 --project tests/benchmark.jl` | same | LOG.md, phase 4 |
+| 2026-12-24 | 2 mm bubble, 100^3, lmax 6 and 10, 0.2 s | `julia -t 2 --project main_gpu.jl n=100 width=10 height=10 zc=0.666667 R=1e-3 sigma=0.073 dt=1e-5 tend=0.2 vtk_every=5000 log_every=20 lmax=<l> out=output/i200_l<l>` | 60a08d7 | LOG.md, phase 6; `output/i200_l6`, `output/i200_l10` |
+| 2026-12-24 | Same, lmax 10, dt = 2.5e-6, 0.06 s | same with `dt=2.5e-6 tend=0.06 log_every=80 vtk_every=100000` | 60a08d7 | `output/i200_l10_dt25` |

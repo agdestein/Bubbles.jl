@@ -1,5 +1,31 @@
 # Log (newest on top)
 
+## Status and next steps (2026-12-24)
+
+Phases 0-6 of PLAN.md are done, except the run on the HPC cards (A30, L4, A5000: untested, see `hpc/README.md`) and the 80^3 run with R = 1.25 mm against the thesis (replaced by the full thesis case and the 100^3 FT3D case). Phase 1 was mostly done directly in the GPU step.
+Open, for Ivo to decide: (1) the time step; (2) the differences with FT3D below, which are properties of the method or its settings, not of the port; (3) the errors found in the CPU code (phase 3).
+
+## 2026-12-24, phase 6: 2 mm air bubble at 100^3 against FT3D (`i200`, serial reference)
+
+R = 1 mm, R/dx = 10, box 10R, dt = 1e-5 s, 0.2 s. E = height / width (FT3D: from maximum dimensions; here from the zonal harmonics).
+
+| t [s] | uz FT3D | uz lmax 10 | uz lmax 6 | E FT3D | E lmax 10 | E lmax 6 |
+|---|---|---|---|---|---|---|
+| 0.01 | 0.155 | 0.158 | 0.157 | 0.906 | 0.905 | 0.906 |
+| 0.02 | 0.237 | 0.242 | 0.243 | 0.772 | 0.779 | 0.780 |
+| 0.04 | 0.300 | 0.306 | 0.302 | 0.621 | 0.675 | 0.687 |
+| 0.08 | 0.327 | 0.323 | 0.300 | 0.548 | 0.653 | 0.717 |
+| 0.12 | 0.331 | 0.321 | 0.253 | 0.539 | 0.648 | 0.757 |
+| 0.20 | 0.331 | 0.321 | 0.285 | 0.537 | 0.651 | 0.714 |
+
+- Same start (until 0.03 s within 3 % in uz); then FRESH stays rounder, drifts sideways (up to 0.05 m/s; FT3D < 0.001) and gains volume: +7 % at 0.2 s.
+- lmax 6 is not enough: the velocity drops to 0.11 m/s at 0.15 s. lmax 10 is much closer. Higher lmax not tried.
+- Not the port: GPU and CPU agree to 2e-11 over 60 steps from a developed state across a window shift (`tests/test_developed.jl`).
+- Not the time step: dt = 2.5e-6 gives at 0.06 s uz 0.322 (against 0.319), c20/c00 -0.127 (-0.123), volume +2.01 % (+2.03 %).
+- Candidates, not tested: velocity interpolation (spline is not divergence-free; `:rt0` exists on the CPU), grid, lmax, neglected viscous part of the pressure jump (thesis 4.19), non-conservative convection. FT3D itself restores the volume, FRESH does not.
+- Speed: 32 ms/step in developed flow (~10 iterations per solve), i.e. 0.2 s in about 11 minutes. Two runs at once on the GPU: 60 ms/step each.
+- Each process needs only 2 CPU cores; many BLAS threads slow down runs side by side.
+
 ## 2026-12-24, phase 5: how large can the time step be?
 
 Small rising bubble (24x24x48, thesis 4.4, dt = 4e-6, 0.08 s) and Lamb drop (40^3, dt = 1e-3, 10 time units), GPU, larger dt (`tests/run_long.jl <case> <steps> <factor>`):
