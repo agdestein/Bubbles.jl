@@ -175,6 +175,9 @@ _boolfield(setup) = NS.KernelAbstractions.zeros(setup.backend, Bool, setup.N...,
 "Cells i with |xp[i] - centr| < r_hi + 2h, within the interior."
 function bubble_box(Bub, r_hi, setup, scr)
     (; x1, h1) = scr
+    # an unstable run ends here: the bubble has left the grid or its shape is not finite
+    inside = isfinite(r_hi) && all(d -> x1[d] < Bub.centr[d] < x1[d] + (setup.N[d] - 1) / h1[d], 1:3)
+    inside || error("solution is unstable: bubble centroid $(Bub.centr), largest radius $r_hi")
     return ntuple(3) do d
         first, last = ((Bub.centr[d] - x1[d]) .+ (-r_hi, r_hi)) .* h1[d] .+ 1
         max(floor(Int, first) - 1, 2):min(ceil(Int, last) + 1, setup.N[d] - 1)
