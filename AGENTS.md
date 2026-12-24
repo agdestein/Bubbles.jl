@@ -8,6 +8,16 @@ Current work: make the flow solver fast on GPUs without changing the numerical m
 3. `docs/dev/RUNS.md`: runs that are active now or finished, with folder, command and commit.
 4. `docs/dev/VALIDATION.md`: validation cases, references and results.
 
+## Branches
+
+| Branch | What it holds | Use it for |
+|---|---|---|
+| `main`, `origin/validation` | Code of Maurik and Syver (CPU); `validation` (486bf5b) is the version behind the thesis | Origin, not changed |
+| `gpu` | **Same numerical method**, about 150x faster (80^3): GPU step, multigrid pressure solver, restart, tests against the CPU code | Reproducing thesis results |
+| `fixes` (from `gpu`) | **Changed method**: liquid velocity across the interface, volume rescaling, time step from the thesis limits; errors in curvature, VTK and log corrected. Described in `docs/dev/METHOD.md` of that branch | **Production and further work** |
+
+On `fixes`, `method=original` still gives the thesis method. All branches except the first row are local, not pushed.
+
 ## Map
 
 | Path | What |
