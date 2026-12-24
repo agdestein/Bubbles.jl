@@ -4,6 +4,8 @@
 #   pressure of the previous stage;
 # - distance function, face densities and jumps: point-wise harmonics (SH_point.jl);
 # - phase fractions are not computed (only output uses them, see `solveandplot_gpu`).
+# - with `improved = true` (default) the changes of docs/dev/METHOD.md: liquid velocity across the interface
+#   (liquid_extension.jl) and volume rescaling; `improved = false` is the original method.
 # The bubble itself (Bub, Precomp_SH and the functions of SH.jl) stays on the CPU: per stage, the
 # coefficients and centroid go to the device and the velocities at the surface points come back.
 
@@ -150,7 +152,7 @@ end
 end
 
 "Work arrays for `rk3step_SH_gpu!`. `centroid0` is the window anchor; `T`: precision of the preconditioner."
-function gpu_scratch(setup, Bub, Precomp_SH, centroid0; T = Float32, abstol = 1e-12, reltol = 1e-8)
+function gpu_scratch(setup, Bub, Precomp_SH, centroid0; T = Float32, abstol = 1e-12, reltol = 1e-8, improved = true)
     (; backend, x) = setup
     ℓₘ = isqrt(length(Bub.c)) - 1
     spline = spline_cache(setup, length(Precomp_SH.ϕ))   # also checks that the grid is uniform
@@ -161,28 +163,43 @@ function gpu_scratch(setup, Bub, Precomp_SH, centroid0; T = Float32, abstol = 1e
         band = 2 * maximum(d -> maximum(diff(Array(d))), x), Δz = Array(setup.Δ[3])[2],
         mg = multigrid_cg(setup; T, abstol, reltol),
         rhs = NS.scalarfield(setup),
-        centroid0, iters = zeros(Int, 3),
+        centroid0, iters = zeros(Int, 3), improved,
+        # work arrays of liquid_extension.jl, and the volume that the rescaling removed so far (relative)
+        ext = improved ? (; u = NS.vectorfield(setup), w = NS.vectorfield(setup), known = _boolfield(setup), known_w = _boolfield(setup)) : nothing,
+        sdf_old = improved ? NS.scalarfield(setup) : nothing, volume_removed = zeros(1),
     )
 end
 
-"Distance function, face densities and jumps for the present bubble."
+_boolfield(setup) = NS.KernelAbstractions.zeros(setup.backend, Bool, setup.N..., 3)
+
+"Cells i with |xp[i] - centr| < r_hi + 2h, within the interior."
+function bubble_box(Bub, r_hi, setup, scr)
+    (; x1, h1) = scr
+    return ntuple(3) do d
+        first, last = ((Bub.centr[d] - x1[d]) .+ (-r_hi, r_hi)) .* h1[d] .+ 1
+        max(floor(Int, first) - 1, 2):min(ceil(Int, last) + 1, setup.N[d] - 1)
+    end
+end
+
+"Distance function only; returns the bounds of the radius."
+function update_distance!(sdf, Bub, Precomp_SH, setup, scr)
+    copyto!(scr.c, Bub.c)
+    r_lo, r_hi = radius_bounds_SH(Bub, Precomp_SH)
+    _distance!(setup.backend)(sdf, setup.xp, scr.c, scr.tab, scr.ℓₘ, Tuple(Bub.centr), r_lo, r_hi, scr.band; ndrange = size(sdf))
+    return r_lo, r_hi
+end
+
+"Distance function, face densities and jumps for the present bubble. Returns the box around the bubble."
 function update_interface!(sdf, ρ_eff, jumps, Bub, Precomp_SH, setup, scr; params)
     (; backend, xp, xu, Δu, Iu) = setup
-    (; c, tab, ℓₘ, band, x1, h1) = scr
+    (; c, tab, ℓₘ) = scr
     (; densities) = params
-    copyto!(c, Bub.c)
-    centr = Tuple(Bub.centr)
-    r_lo, r_hi = radius_bounds_SH(Bub, Precomp_SH)
-    _distance!(backend)(sdf, xp, c, tab, ℓₘ, centr, r_lo, r_hi, band; ndrange = size(sdf))
+    _, r_hi = update_distance!(sdf, Bub, Precomp_SH, setup, scr)
     ρl, ρg = float(densities.liquid), float(densities.gas)
     _bulk_densities!(backend)(ρ_eff, jumps, sdf, Iu, ρl, ρg; ndrange = size(sdf))
-    # cells i with |xp[i] - centr| < r_hi + 2h, within the interior
-    box = ntuple(3) do d
-        first, last = ((centr[d] - x1[d]) .+ (-r_hi, r_hi)) .* h1[d] .+ 1
-        max(floor(Int, first) - 1, 2):min(ceil(Int, last) + 1, size(sdf, d) - 1)
-    end
-    _cut_faces!(backend)(ρ_eff, jumps, sdf, map(b -> Base.first(b) - 1, box), xp, xu, Δu, Iu, c, tab, ℓₘ, centr, Bub.σ, ρl, ρg; ndrange = (length.(box)..., 3))
-    return nothing
+    box = bubble_box(Bub, r_hi, setup, scr)
+    _cut_faces!(backend)(ρ_eff, jumps, sdf, map(b -> Base.first(b) - 1, box), xp, xu, Δu, Iu, c, tab, ℓₘ, Tuple(Bub.centr), Bub.σ, ρl, ρg; ndrange = (length.(box)..., 3))
+    return box
 end
 
 "Solve for the pressure (initial guess in `p`) and project `u`: `poisson_var_ρ_mat!` + `project_var_ρ_mat!`."
@@ -230,8 +247,12 @@ function rk3step_SH_gpu!(F, U0, U, t, dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff
         bubble_rate = Threads.@spawn time_step(Bub, Precomp_SH, Dynamic_SH, u_cub, volume(Dynamic_SH))
 
         # Flow: explicit terms
-        update_interface!(sdf, ρ_eff, jumps, Bub, Precomp_SH, setup, scr; params)
+        box = update_interface!(sdf, ρ_eff, jumps, Bub, Precomp_SH, setup, scr; params)
         explicit_terms!(F.u, U.u, sdf, ρ_eff, setup, scr; params)
+        if scr.improved
+            liquid_convection!(F.u, U.u, sdf, box, setup, scr)
+            i == 1 && copyto!(scr.sdf_old, sdf)   # interface at the start of the step
+        end
         t = t0 + rk_c[i] * dt
         @. U.u = U0.u + a[i] * dt * F.u
         NS.apply_bc_u!(U.u, t, setup)
@@ -251,6 +272,17 @@ function rk3step_SH_gpu!(F, U0, U, t, dt, sdf, p, setup, Bub, Precomp_SH; ρ_eff
             @. U0.c += b[i] * dt * dc_dt
             @. U0.centr += b[i] * dt * dcentr_dt
         end
+    end
+
+    if scr.improved
+        # Thesis 3.1.4: rescale to the initial volume, after the full step
+        λ³ = Bub.V / volume((; r = Precomp_SH.Y * U.c))
+        U.c .*= cbrt(λ³)
+        scr.volume_removed[1] += 1 / λ³ - 1
+        # Faces passed by the interface during this step
+        _, r_hi = update_distance!(sdf, Bub, Precomp_SH, setup, scr)
+        wet_new_faces!(U.u, sdf, scr.sdf_old, bubble_box(Bub, r_hi, setup, scr), setup, scr)
+        NS.apply_bc_u!(U.u, t, setup)
     end
 
     # Window shifting, as in `rk3step_SH_mat!` (F.u is the scratch array)
@@ -327,7 +359,7 @@ function solveandplot_gpu(u, Bub, setup, Precomp_SH;
             if itime % print_every == 0
                 ms = 1e3 * (time() - start) / (itime - itime0)
                 vol = volume((; r = Precomp_SH.Y * Bub.c)) / (4 / 3 * π * Bub.R^3) - 1
-                @info "step $itime / $nstep" t vcom = Tuple(vcom) volume_change = vol iterations = Tuple(scr.iters) ms_per_step = round(ms; digits = 1)
+                @info "step $itime / $nstep" t vcom = Tuple(vcom) volume_change = vol volume_removed = scr.volume_removed[1] iterations = Tuple(scr.iters) ms_per_step = round(ms; digits = 1)
                 flush(stderr)
             end
         end

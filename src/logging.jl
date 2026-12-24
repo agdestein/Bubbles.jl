@@ -189,9 +189,10 @@ function write_vtk_snapshot!(outdir, itime, t, setup, U, fractions, ρ_eff, xb, 
 	y = collect(setup.xp[2][2:end-1])
 	z = collect(setup.xp[3][2:end-1])
 
-	ux = @views 0.5 .* (u[2:end-1, 2:end-1, 2:end-1, 1] .+ u[3:end,   2:end-1, 2:end-1, 1])
-	uy = @views 0.5 .* (u[2:end-1, 2:end-1, 2:end-1, 2] .+ u[2:end-1, 3:end,   2:end-1, 2])
-	uz = @views 0.5 .* (u[2:end-1, 2:end-1, 2:end-1, 3] .+ u[2:end-1, 2:end-1, 3:end,   3])
+	# u[i] is on the right face of cell i, so the centre of cell i lies between u[i-1] and u[i].
+	ux = @views 0.5 .* (u[1:end-2, 2:end-1, 2:end-1, 1] .+ u[2:end-1, 2:end-1, 2:end-1, 1])
+	uy = @views 0.5 .* (u[2:end-1, 1:end-2, 2:end-1, 2] .+ u[2:end-1, 2:end-1, 2:end-1, 2])
+	uz = @views 0.5 .* (u[2:end-1, 2:end-1, 1:end-2, 3] .+ u[2:end-1, 2:end-1, 2:end-1, 3])
 	umag = sqrt.(ux.^2 .+ uy.^2 .+ uz.^2)
 
 	frac = @views fr[2:end-1, 2:end-1, 2:end-1]

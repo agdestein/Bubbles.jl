@@ -446,6 +446,12 @@ function surface_flux(Precomp_SH, Dynamic_SH, u)
 end
 
 """
+Coefficients of the shape mirrored in z = 0: Yₗₘ(π - ϕ, θ) = (-1)^(ℓ+m) Yₗₘ(ϕ, θ). The curvature at the south
+pole (ϕ = π) is that of the mirrored shape at the north pole, where the limits are implemented.
+"""
+mirror_z(c, ℓs, ms) = @. ifelse(iseven(ℓs + ms), c, -c)
+
+"""
 Evaluate twice the local mean curvature (2H = κ) at spherical design cubature points.
 """
 function surface_curvature(Precomp_SH, Dynamic_SH, dS)

@@ -773,9 +773,12 @@ function potential_and_var_ρ!(ψ, jumps, ρ_eff, sdf, Bub, Precomp_SH, setup; p
             # @show x_surf, x_surf .- Bub.centr
             _, ϕ_surf, θ_surf = cart2spc(x_surf[1] - Bub.centr[1], x_surf[2] - Bub.centr[2], x_surf[3] - Bub.centr[3])
             # @show ϕ_surf, θ_surf            # NaN here ⇒ degenerate point (r≈0)
+            # south pole: the mirrored shape at the north pole, where `surface_curvature` takes the limits
+            southpole = π - ϕ_surf < 1e-10
+            southpole && (ϕ_surf = 0.0)
             (; Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo) = get_SH_der2(ℓmax, ϕ_surf, θ_surf, SHC)
             Precomp_SH_temp = (; ϕ = [ϕ_surf], θ = [θ_surf], Y, dY_dϕ, dY_dθ, d²Y_dϕ², d²Y_dθdϕ, d²Y_dθ², ℓs, ms, one, mone, zero, two, mtwo)
-            Dynamic_SH_temp = Y2r(Bub, Precomp_SH_temp)
+            Dynamic_SH_temp = Y2r(southpole ? (; c = mirror_z(Bub.c, ℓs, ms)) : Bub, Precomp_SH_temp)
 
             dS = surface_element(Precomp_SH_temp, Dynamic_SH_temp)
             κ = surface_curvature(Precomp_SH_temp, Dynamic_SH_temp, dS)[1]  # vector to scalar
@@ -1367,6 +1370,7 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     end
     prev_t = t0
     prev_centr = copy(Bub.centr)
+    Δz_window = Array(setup.Δ[3])[2]
 
     # Allocate registers
     U = (; u, Bub.c, Bub.centr) # Current state
@@ -1411,7 +1415,10 @@ function solveandplot_mat(u, Bub, setup, Precomp_SH, L, visualize=false; restart
     for itime in (itime0 + 1):nstep
         for isub in 1:nsubstep
             # Perform one RK3 step of step size `dt`
+            z_before = Bub.centr[3]
             rk3step_SH_mat!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr, velocity_map)
+            # window shift: move the previous position along, so that it does not enter the velocity
+            Bub.centr[3] < z_before - Δz_window / 2 && (prev_centr[3] -= Δz_window)
             # rk3step_SH!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             # rk4_sh!(F, U0, U, t, dt, fractions, sdf, p, setup, Bub, Precomp_SH; ρ_eff, jumps, ψ, scr)
             t += dt

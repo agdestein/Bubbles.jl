@@ -114,6 +114,8 @@ end
 include(joinpath(@__DIR__, "..", "src", "multigrid.jl"))
 include(joinpath(@__DIR__, "..", "src", "SH_point.jl"))
 include(joinpath(@__DIR__, "..", "src", "spline_gpu.jl"))
+include(joinpath(@__DIR__, "..", "src", "liquid_extension.jl"))
+include(joinpath(@__DIR__, "..", "src", "time_step_limits.jl"))
 include(joinpath(@__DIR__, "..", "src", "rk3_gpu.jl"))
 
 function gpu_init(case; backend = CUDABackend(), state = nothing, kwargs...)
