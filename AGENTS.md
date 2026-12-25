@@ -17,7 +17,7 @@ The flow solver runs on GPUs; this branch (`fixes`) also corrects the method.
 | `gpu` | **Same numerical method**, about 150x faster (80^3): GPU step, multigrid pressure solver, restart, tests against the CPU code | Reproducing thesis results |
 | `fixes` (from `gpu`) | **Changed method**: liquid velocity across the interface, volume rescaling, time step from the thesis limits; errors in curvature, VTK and log corrected. Described in `docs/dev/METHOD.md` | **Further work; production for about 2 mm only** (4 mm is unstable: METHOD.md, 5) |
 
-On `fixes`, `method=original` still gives the thesis method. All branches except the first row are local, not pushed.
+On `fixes`, `method=original` still gives the thesis method. `gpu` and `fixes` are also on `origin` (since 2026-12-25).
 
 ## Map
 
