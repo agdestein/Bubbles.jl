@@ -6,22 +6,23 @@ The rounder shape than FT3D is explained and corrected (METHOD.md, 1). Report fo
 **Valid range of `fixes`: 2 mm bubbles. Do not use it for 4 mm (METHOD.md, 5).** `gpu` keeps the thesis method.
 Open:
 - **Decision for Ivo:** remedy for strongly flattened bubbles: filter on the shape (proposed first), pressure that opposes the unresolved normal velocity, implicit viscosity. None is tested.
-- 2 mm is not grid-converged (150^3: uz +2 %, E 7 % lower than on 100^3). FT3D changes the same way up to 0.05 s (table below); its run continues to 0.2 s (RUNS.md) for the final shape.
+- 2 mm: FRESH and FT3D agree on 100^3 and 150^3 and change equally with the grid, but neither is grid-converged. A third grid is needed for a convergence estimate.
 - FT3D has implicit viscosity, FRESH explicit: next step for fine grids and viscous liquids (F.4).
 - A30, L4 and A5000: untested (`hpc/README.md`).
 - Compare with experiments in a wide box (Ellingsen and Risso; Duineveld 1995 for 2 mm).
 
-## 2026-12-24: FT3D 2 mm on 150^3, first 0.05 s
+## 2026-12-25: FT3D 2 mm on 150^3: same grid effect as FRESH
 
-Means over 0.048-0.050 s (`docs/report/data/ft3d_i200_n150.csv`), change from 100^3 to 150^3 in brackets:
+Means over 0.14-0.2 s (`docs/report/data/ft3d_i200_n150.csv`), change from 100^3 to 150^3 in brackets:
 
 | Code | uz 100^3 | uz 150^3 | E 100^3 | E 150^3 |
 |---|---|---|---|---|
-| FT3D | 0.3117 | 0.3171 (+1.7 %) | 0.5899 | 0.5698 (-3.4 %) |
-| FRESH lmax 10 | 0.3093 | 0.3164 (+2.3 %) | 0.5883 | 0.5613 (-4.6 %) |
+| FT3D | 0.3311 | 0.3396 (+2.6 %) | 0.537 | 0.497 (-7.6 %) |
+| FRESH lmax 10 | 0.3310 | 0.3383 (+2.2 %) | 0.516 | 0.481 (-6.8 %) |
 
-- Both codes change in the same direction; on 150^3 they differ by 0.2 % (uz) and 1.5 % (E). 100^3 is too coarse for both.
-- Not known yet: the final state. FRESH differs most between the grids after 0.05 s (E 0.516 and 0.481) and adds 4.5 % volume on 150^3.
+- FRESH against FT3D: uz -0.4 % and E -3.1 % on 150^3; 0.0 % and -4.0 % on 100^3. The agreement holds on both grids.
+- Neither code is grid-converged on 150^3. The remaining difference in E (3-4 %) hardly depends on the grid; cause not known.
+- FRESH adds 4.5 % volume on 150^3 (0.5 % on 100^3); cause not known.
 
 ## 2026-12-24, branch `fixes`: more harmonics and finer grid
 

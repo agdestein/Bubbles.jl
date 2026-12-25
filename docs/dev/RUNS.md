@@ -4,9 +4,7 @@ Active runs on top. Machine: tue053134 (Threadripper PRO 7965WX, RTX 5080) unles
 
 ## Active
 
-| Date | What | Where | Remark |
-|---|---|---|---|
-| 2026-12-24 | FT3D, 2 mm on 150^3, 20 ranks (cores 0-19), about 4 s/step, dt 1e-5, 20000 steps | `output/ft3d/i200_n150`: `OMP_NUM_THREADS=1 mpirun -np 20 --bind-to core ../GLS3D-03779a0 --infile case.json` | Passed 0.05 s at 20:59 (LOG.md); continues to 0.2 s for the final shape, ready about midday 25 Dec (estimate). Stop: SIGTERM to mpirun; continue: add `--restart case/ft3/<newest F*.vtkhdf>`. Then `docs/report/reduce_ft3d.py` |
+None.
 
 A stopped run of `main_gpu.jl` continues with the same command (from the last VTK snapshot). `output/` is not in git.
 
@@ -27,3 +25,4 @@ A stopped run of `main_gpu.jl` continues with the same command (from the last VT
 | 2026-12-24 | `fixes`: 2 mm and 4 mm with more harmonics or 150^3 | as the row 'fixes: 2 mm and 4 mm', with `lmax=<14,20,28>` or `n=150`; `out=output/<i200,i400>_n<n>_l<lmax>` | 34632e7 | LOG.md; three 4 mm runs unstable |
 | 2026-12-24 | Thesis method, 4 mm: 100^3 lmax 10 (0.2 s) and 20, 150^3 lmax 10 (0.08 s) | same with `method=original`; `output/i400_thesis`, `_l20`, `_n150` | 34632e7 | LOG.md |
 | 2026-12-24 | FT3D, 4 mm on 150^3, to 0.035 s | `output/ft3d/i400_n150` | FT3D 03779a0 | LOG.md; stopped on purpose |
+| 2026-12-25 | FT3D, 2 mm on 150^3, 0.2 s, 20 ranks, dt 1e-5 | `output/ft3d/i200_n150`: `OMP_NUM_THREADS=1 mpirun -np 20 --bind-to core ../GLS3D-03779a0 --infile case.json`, then `docs/report/reduce_ft3d.py` | FT3D 03779a0 | LOG.md; same grid effect as FRESH |

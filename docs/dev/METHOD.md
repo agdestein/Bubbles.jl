@@ -99,6 +99,6 @@ On fine grids (F.4) decides and scales with ∆x². It is also severe for viscou
 
 Likely cause: the surface moves with the velocity projected on the harmonics. Normal liquid velocity outside the span of the harmonics passes through the surface without any reaction. Its rms is 2-8 % of the rise velocity at 2 mm and 20-37 % at 4 mm. Before a failure, noise at the scale of the grid grows in all high harmonics. The thesis method is stable in these runs, probably because its excess coupling with the gas damps the noise, but its shape is wrong. FT3D smooths its mesh every 10 steps; nothing here plays that role.
 
-**2 mm bubble.** Stable for ℓmax 10-20 and R/∆x = 10-15, but not grid-converged: at R/∆x = 15 the rise velocity is 2 % higher and E 7 % lower than at 10.
+**2 mm bubble.** Stable for ℓmax 10-20 and R/∆x = 10-15, but not grid-converged: at R/∆x = 15 the rise velocity is 2 % higher and E 7 % lower than at 10. FT3D changes equally (+3 % and -8 %).
 
 **Viscosity** is explicit here and implicit in FT3D: see (F.4).

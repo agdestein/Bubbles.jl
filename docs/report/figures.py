@@ -69,6 +69,8 @@ def sensitivity():
         if have(run):
             d = csv(run); ax[0].plot(1e3 * d["t"], smooth(d["t"], d["uz"]), color=c, label=lab); ax[1].plot(1e3 * d["t"], d["E"], color=c)
     for a, k in zip(ax, ("uz", "E")): a.plot(1e3 * f["t"], f[k], **{**FT, "label": "FT3D, 100³"}); a.set(xlabel="Time [ms]", xlim=(0, 200))
+    g = csv("ft3d_i200_n150")
+    for a, k in zip(ax, ("uz", "E")): a.plot(1e3 * g["t"], g[k], color="#8a4fd0", ls=(0, (4, 2)), label="FT3D, 150³")
     ax[0].set(ylabel="Rise velocity [m/s]", ylim=(0.2, 0.36)); ax[1].set(ylabel="Height / width", ylim=(0.4, 1.0))
     ax[0].legend(loc="lower right"); fig.tight_layout(); save(fig, "sensitivity_2mm")
 
